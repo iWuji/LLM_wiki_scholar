@@ -27,7 +27,7 @@
 
 ## Demo
 
-![Pinakes 功能演示：研究首页、AI 协同录入、论文卡片与阅读随记、双向关系图谱、批量归档与 .pinakes.zip 单包迁移](docs/pinakes-demo.gif)
+![Pinakes 功能演示：研究首页、AI 协同录入、论文卡片与阅读随记、双向关系图谱、批量归档与 .pinakes.zip 单包迁移](docs/pinakes-demo-v2.gif)
 
 展示研究首页检索与拖拽排序、AI `ingest` 协同录入、论文卡片与个人「阅读随记」、关系图谱实时连线写回、原生论文库批量归档，以及 `.pinakes.zip` 单包导出与 SHA-256 差异预览增量合并。示例均使用公开论文数据，不含个人研究内容。
 

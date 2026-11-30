@@ -27,7 +27,7 @@ Read papers, refine notes, and connect ideas in a personal knowledge base you ca
 
 ## Demo
 
-![Pinakes walkthrough: Research Home, AI ingest, Paper Card & personal notes, interactive relationship graph, batch archiving, and .pinakes.zip sync](docs/pinakes-demo.gif)
+![Pinakes walkthrough: Research Home, AI ingest, Paper Card & personal notes, interactive relationship graph, batch archiving, and .pinakes.zip sync](docs/pinakes-demo-v2.gif)
 
 Walkthrough of Home search and draggable shortcut cards, AI `ingest` collaboration, Paper Card with isolated personal reading notes, live relationship graph editing with two-way Markdown sync, native library batch archiving, and `.pinakes.zip` export with read-only SHA-256 diff-preview merge. All examples use public landmark papers.
 
