@@ -3276,6 +3276,7 @@ function buildPaperNote({ dirName, year, slug, title, tags, summary, authors, pd
     `tags: [${tagList.join(", ")}]`,
     `table_summary: "${yamlValue(summary)}"`,
     `authors: [${authorList.map((a) => `"${yamlValue(a)}"`).join(", ")}]`,
+    'venue: ""',
     "---",
     ""
   ];
@@ -3354,6 +3355,8 @@ function parseFrontmatter(text) {
     const value = grab(key);
     if (value) out[key] = unquote(value);
   }
+  const vn = grab("venue");
+  if (vn) out.venue = unquote(vn);
   const im = grab("importance");
   if (im) {
     const n = parseInt(unquote(im), 10);
@@ -3700,6 +3703,7 @@ function buildWikiIndex(records, opts = {}) {
       importance: fm.importance || IMPORTANCE_MIN,
       authors: fm.authors || [],
       year: fm.year || "",
+      venue: fm.venue || "",
       stage: fm[STAGE_FIELD] || "",
       direction: dirOf(rec.path, rootDirsOf(schema)),
       // kind 行为声明（schema）：进度轴字段 + 实体树顶层目录。渲染层只看这两个字段,
@@ -4726,6 +4730,7 @@ ${node.basename}` : node.basename;
       const changedNode = this.cardNodePath !== node.path;
       this.cardNodePath = node.path;
       this.cardBodyEl.createEl("h4").setText(node.title);
+      if (node.venue) this.cardBodyEl.createDiv({ cls: "pnx-venue" }).setText(node.venue);
       if (node.summary) this.cardBodyEl.createDiv({ cls: "pnx-card-sum" }).setText(node.summary);
       const year = node.year || (node.basename.match(/^【(\d{4})】/) || [])[1] || "";
       const infoLine = [year, ...node.authors || []].filter(Boolean).join(" \xB7 ");
@@ -7572,6 +7577,7 @@ ${node.basename}` : node.basename;
           if (paper) this.plugin.openBrowse(paper.path);
         });
         if (paper) {
+          if (fm.venue) this.featured.createDiv({ cls: "pnx-home-paper-venue" }).createSpan({ cls: "pnx-venue" }).setText(fm.venue);
           const infoLine = [fm.year, ...fm.authors || []].filter(Boolean).join(" \xB7 ");
           this.featured.createDiv({ cls: "pnx-home-paper-meta" }).setText(infoLine);
           const overview = browseNoteSnapshot(text).overview;
@@ -7820,6 +7826,7 @@ ${node.basename}` : node.basename;
           const tone = badgeText === "\u7CBE\u8BFB" || badgeText === "\u5DF2\u53D1\u8868" ? "is-strong" : badgeText === "\u5DF2\u8BFB" || badgeText === "\u5DF2\u6210\u7A3F" || badgeText === "\u5DF2\u6295\u7A3F" ? "is-done" : badgeText === "\u5728\u8BFB" || badgeText === "\u5728\u505A" ? "is-active" : "is-muted";
           infoEl.createSpan({ cls: `pnx-pill-status ${tone}` }).setText(badgeText);
         }
+        if (entry.kind === "paper" && entry.fm.venue) infoEl.createSpan({ cls: "pnx-venue" }).setText(entry.fm.venue);
         for (const tag of (entry.fm.tags || []).slice(0, 6)) {
           infoEl.createSpan({ cls: "pnx-pill-tag" }).setText(tag);
         }
@@ -8342,6 +8349,7 @@ ${node.basename}` : node.basename;
       });
       const heading = this.article.createEl("header", { cls: "pnx-browse-heading" });
       this.title = heading.createEl("h3", { cls: "pnx-browse-title" });
+      this.venueEl = heading.createDiv({ cls: "pnx-browse-venue" });
       this.info = heading.createDiv({ cls: "pnx-card-authors" });
       this.meta = heading.createDiv({ cls: "pnx-card-meta pnx-browse-meta" });
       this.reader = this.article.createDiv({ cls: "pnx-browse-reader" });
@@ -8482,6 +8490,7 @@ ${node.basename}` : node.basename;
       }
     }
     loadEditors() {
+      if (this.venueInput) this.venueInput.value = this.venueValue || "";
       for (const key of ["overview", "notes"]) {
         const section = this.sections[key];
         section.input.value = this.base && hasReadableSection(this.base[key]) ? this.base[key].trim() : "";
@@ -8521,6 +8530,27 @@ ${node.basename}` : node.basename;
       }
       this.editActions.toggle(this.editing);
       this.actionLabel(this.editButton, this.editing ? "\u4FDD\u5B58\u5E76\u9884\u89C8" : "\u7F16\u8F91\u5185\u5BB9");
+      if (this.venueChip) {
+        this.venueChip.toggle(!this.editing);
+        this.venueInput.toggle(this.editing);
+      }
+    }
+    async commitVenue() {
+      const value = this.venueInput ? this.venueInput.value.trim() : "";
+      if (!this.file || value === (this.venueValue || "")) return;
+      await this.app.vault.process(this.file, (text) => patchScalarField(
+        splitFrontmatter(text) ? text : "---\n\n---\n" + text,
+        "venue",
+        JSON.stringify(value)
+      ));
+      this.venueValue = value;
+      this.venueChip.setText(value || "\u672A\u8BBE\u7F6E");
+      this.venueChip.toggleClass("is-empty", !value);
+      this.venueEl.empty();
+      if (value) this.venueEl.createSpan({ cls: "pnx-venue" }).setText(value);
+      await this.plugin.trackActivityFile(this.file);
+      await this.plugin.refreshBrowseViews();
+      this.status.setText("\u5DF2\u4FDD\u5B58");
     }
     resizeEditor(input) {
       if (!input.style) return;
@@ -8567,6 +8597,9 @@ ${node.basename}` : node.basename;
       this.title.setText(fm.title || file.basename);
       const infoLine = [fm.year, ...fm.authors || []].filter(Boolean).join(" \xB7 ");
       this.info.setText(infoLine);
+      this.venueValue = fm.venue || "";
+      this.venueEl.empty();
+      if (fm.venue) this.venueEl.createSpan({ cls: "pnx-venue" }).setText(fm.venue);
       this.loadEditors();
       this.editing = false;
       this.meta.empty();
@@ -8595,6 +8628,24 @@ ${node.basename}` : node.basename;
         b.toggleClass("is-on", value === ((_a = fm.importance) != null ? _a : null));
         b.setAttribute("aria-pressed", String(value === ((_b = fm.importance) != null ? _b : null)));
       }
+      const venue = row("\u5F55\u7528\u72B6\u6001");
+      venue.addClass("pnx-card-venue-row");
+      this.venueChip = venue.createEl("span", { cls: "pnx-chip pnx-card-venue-chip", attr: { "aria-label": "\u5F55\u7528\u72B6\u6001" } });
+      this.venueChip.setText(fm.venue || "\u672A\u8BBE\u7F6E");
+      this.venueChip.toggleClass("is-empty", !fm.venue);
+      this.venueInput = venue.createEl("input", { cls: "pnx-card-input", type: "text", attr: {
+        "aria-label": "\u5F55\u7528\u72B6\u6001",
+        placeholder: "\u671F\u520A\u6216\u4F1A\u8BAE\uFF0C\u5982 KDD 2026",
+        spellcheck: "false"
+      } });
+      this.venueInput.value = fm.venue || "";
+      this.venueInput.addEventListener("change", () => this.run(() => this.commitVenue()));
+      this.venueInput.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          this.venueInput.blur();
+        }
+      });
       this.restoringPosition = true;
       try {
         await this.renderBody();
@@ -8618,6 +8669,7 @@ ${node.basename}` : node.basename;
     }
     async savePending() {
       if (!this.file) return;
+      if (this.venueInput && this.venueInput.value.trim() !== (this.venueValue || "")) await this.commitVenue();
       if (!this.isDirty()) return;
       if (this.isDirty()) {
         const draft = this.draft();
