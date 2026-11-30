@@ -3,10 +3,5 @@
   "readingStates": [],
   "tagColors": {},
   "nodeColors": {},
-  "welcomed": true,
-  "cardSize": {
-    "w": 376,
-    "h": 358
-  },
-  "cardPos": null
+  "welcomed": false
 }

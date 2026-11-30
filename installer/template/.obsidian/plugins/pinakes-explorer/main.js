@@ -170,14 +170,414 @@ var require_adapters = __commonJS({
   }
 });
 
+// src/library-bundle.js
+var require_library_bundle = __commonJS({
+  "src/library-bundle.js"(exports2, module2) {
+    "use strict";
+    var { createHash } = require("crypto");
+    var fs = require("fs/promises");
+    var zlib = require("zlib");
+    var STORE_EXTS = /\.(?:pdf|png|jpe?g|webp|gif|avif|zip|gz|bz2|xz|7z|mp4|mov|mp3|woff2?)$/i;
+    var MAX_ZIP32 = 4294967295;
+    var CRC_TABLE = (() => {
+      const table = new Uint32Array(256);
+      for (let i = 0; i < 256; i++) {
+        let c = i;
+        for (let k = 0; k < 8; k++) c = c & 1 ? 3988292384 ^ c >>> 1 : c >>> 1;
+        table[i] = c >>> 0;
+      }
+      return table;
+    })();
+    function crc32(buffer) {
+      let c = 4294967295;
+      for (let i = 0; i < buffer.length; i++) c = CRC_TABLE[(c ^ buffer[i]) & 255] ^ c >>> 8;
+      return (c ^ 4294967295) >>> 0;
+    }
+    function sha256(data) {
+      return createHash("sha256").update(Buffer.isBuffer(data) ? data : Buffer.from(data)).digest("hex");
+    }
+    function dosDateTime(date = /* @__PURE__ */ new Date()) {
+      const year = Math.max(1980, Math.min(2107, date.getFullYear()));
+      const dosTime = (date.getHours() & 31) << 11 | (date.getMinutes() & 63) << 5 | date.getSeconds() >> 1 & 31;
+      const dosDate = (year - 1980 & 127) << 9 | (date.getMonth() + 1 & 15) << 5 | date.getDate() & 31;
+      return { dosTime, dosDate };
+    }
+    function sanitizeZipPath(raw) {
+      if (typeof raw !== "string") return null;
+      if (raw.includes("\0") || raw.includes("\\")) return null;
+      let clean = raw.replace(/^\.\//, "");
+      if (!clean || clean.startsWith("/") || /^[a-zA-Z]:/.test(clean) || clean.endsWith("/")) return null;
+      const parts = clean.split("/");
+      if (parts.some((seg) => !seg || seg === "." || seg === "..")) return null;
+      return parts.join("/");
+    }
+    async function createZipWriter(outputPath = null) {
+      const fh = outputPath ? await fs.open(outputPath, "w") : null;
+      const chunks = fh ? null : [];
+      const entries = [];
+      let offset = 0;
+      let closed = false;
+      async function writeBuf(buf) {
+        if (offset + buf.length > MAX_ZIP32) {
+          throw new Error("\u5BFC\u51FA\u5305\u4F53\u79EF\u8D85\u8FC7 4GB\uFF08\u6807\u51C6 ZIP \u4E0A\u9650\uFF09\uFF0C\u8BF7\u4F7F\u7528\u300C\u8F7B\u91CF\u7B14\u8BB0\u5305\u300D\u6216\u5206\u6279\u8FC1\u79FB PDF\u3002");
+        }
+        if (fh) {
+          let written = 0;
+          while (written < buf.length) {
+            const res = await fh.write(buf, written, buf.length - written, offset + written);
+            written += res.bytesWritten;
+          }
+        } else {
+          chunks.push(buf);
+        }
+        offset += buf.length;
+      }
+      async function addFile(relPath, rawData, mtime = /* @__PURE__ */ new Date()) {
+        const clean = sanitizeZipPath(relPath);
+        if (!clean) throw new Error(`\u65E0\u6548\u7684\u6253\u5305\u8DEF\u5F84\uFF1A${relPath}`);
+        const data = Buffer.isBuffer(rawData) ? rawData : Buffer.from(rawData);
+        const nameBuf = Buffer.from(clean, "utf8");
+        const crc = crc32(data);
+        const compress = data.length > 64 && !STORE_EXTS.test(clean);
+        const body = compress ? zlib.deflateRawSync(data, { level: 6 }) : data;
+        const method = compress && body.length < data.length ? 8 : 0;
+        const payload = method === 8 ? body : data;
+        const { dosTime, dosDate } = dosDateTime(mtime);
+        const localOffset = offset;
+        const header = Buffer.alloc(30);
+        header.writeUInt32LE(67324752, 0);
+        header.writeUInt16LE(20, 4);
+        header.writeUInt16LE(2048, 6);
+        header.writeUInt16LE(method, 8);
+        header.writeUInt16LE(dosTime, 10);
+        header.writeUInt16LE(dosDate, 12);
+        header.writeUInt32LE(crc, 14);
+        header.writeUInt32LE(payload.length, 18);
+        header.writeUInt32LE(data.length, 22);
+        header.writeUInt16LE(nameBuf.length, 26);
+        header.writeUInt16LE(0, 28);
+        await writeBuf(header);
+        await writeBuf(nameBuf);
+        await writeBuf(payload);
+        entries.push({ nameBuf, crc, method, compressedSize: payload.length, uncompressedSize: data.length, dosTime, dosDate, localOffset });
+      }
+      async function finish() {
+        if (closed) return null;
+        closed = true;
+        try {
+          if (entries.length > 65535) throw new Error("\u6587\u4EF6\u6570\u91CF\u8D85\u8FC7\u6807\u51C6 ZIP \u4E0A\u9650\uFF0865535\uFF09\u3002");
+          const cdOffset = offset;
+          for (const e of entries) {
+            const cd = Buffer.alloc(46);
+            cd.writeUInt32LE(33639248, 0);
+            cd.writeUInt16LE(20, 4);
+            cd.writeUInt16LE(20, 6);
+            cd.writeUInt16LE(2048, 8);
+            cd.writeUInt16LE(e.method, 10);
+            cd.writeUInt16LE(e.dosTime, 12);
+            cd.writeUInt16LE(e.dosDate, 14);
+            cd.writeUInt32LE(e.crc, 16);
+            cd.writeUInt32LE(e.compressedSize, 20);
+            cd.writeUInt32LE(e.uncompressedSize, 24);
+            cd.writeUInt16LE(e.nameBuf.length, 28);
+            cd.writeUInt16LE(0, 30);
+            cd.writeUInt16LE(0, 32);
+            cd.writeUInt16LE(0, 34);
+            cd.writeUInt16LE(0, 36);
+            cd.writeUInt32LE(0, 38);
+            cd.writeUInt32LE(e.localOffset, 42);
+            await writeBuf(cd);
+            await writeBuf(e.nameBuf);
+          }
+          const cdSize = offset - cdOffset;
+          const eocd = Buffer.alloc(22);
+          eocd.writeUInt32LE(101010256, 0);
+          eocd.writeUInt16LE(0, 4);
+          eocd.writeUInt16LE(0, 6);
+          eocd.writeUInt16LE(entries.length, 8);
+          eocd.writeUInt16LE(entries.length, 10);
+          eocd.writeUInt32LE(cdSize, 12);
+          eocd.writeUInt32LE(cdOffset, 16);
+          eocd.writeUInt16LE(0, 20);
+          await writeBuf(eocd);
+          return fh ? { size: offset, count: entries.length } : { size: offset, count: entries.length, buffer: Buffer.concat(chunks) };
+        } finally {
+          if (fh) await fh.close();
+        }
+      }
+      async function abort() {
+        if (closed) return;
+        closed = true;
+        if (fh) {
+          await fh.close().catch(() => {
+          });
+          if (outputPath) await fs.unlink(outputPath).catch(() => {
+          });
+        }
+      }
+      return { addFile, finish, abort };
+    }
+    async function openZipReader(source) {
+      let fh = null;
+      let mem = null;
+      let totalSize = 0;
+      if (typeof source === "string") {
+        fh = await fs.open(source, "r");
+        totalSize = (await fh.stat()).size;
+      } else if (source instanceof Uint8Array || Buffer.isBuffer(source)) {
+        mem = Buffer.isBuffer(source) ? source : Buffer.from(source.buffer, source.byteOffset, source.byteLength);
+        totalSize = mem.length;
+      } else if (source instanceof ArrayBuffer) {
+        mem = Buffer.from(source);
+        totalSize = mem.length;
+      } else {
+        throw new Error("\u4E0D\u652F\u6301\u7684\u5BFC\u5165\u5305\u6765\u6E90\uFF0C\u8BF7\u9009\u62E9\u6709\u6548\u7684 .pinakes.zip \u6216 .zip \u6587\u4EF6\u3002");
+      }
+      async function readSlice(pos, len) {
+        if (pos < 0 || len < 0 || pos + len > totalSize) throw new Error("\u5BFC\u5165\u5305\u7ED3\u6784\u635F\u574F\u6216\u4E0D\u5B8C\u6574\u3002");
+        if (mem) return mem.subarray(pos, pos + len);
+        const buf = Buffer.alloc(len);
+        let done = 0;
+        while (done < len) {
+          const res = await fh.read(buf, done, len - done, pos + done);
+          if (!res.bytesRead) throw new Error("\u5BFC\u5165\u5305\u8BFB\u53D6\u4E2D\u65AD\uFF0C\u6587\u4EF6\u53EF\u80FD\u4E0D\u5B8C\u6574\u3002");
+          done += res.bytesRead;
+        }
+        return buf;
+      }
+      async function close() {
+        if (fh) {
+          const handle = fh;
+          fh = null;
+          await handle.close().catch(() => {
+          });
+        }
+      }
+      try {
+        if (totalSize < 22) throw new Error("\u6587\u4EF6\u4E0D\u662F\u6709\u6548\u7684 ZIP \u538B\u7F29\u5305\u3002");
+        const tailLen = Math.min(totalSize, 65557);
+        const tail = await readSlice(totalSize - tailLen, tailLen);
+        let eocdPos = -1;
+        for (let i = tail.length - 22; i >= 0; i--) {
+          if (tail.readUInt32LE(i) === 101010256) {
+            eocdPos = i;
+            break;
+          }
+        }
+        if (eocdPos < 0) throw new Error("\u6587\u4EF6\u4E0D\u662F\u6709\u6548\u7684 ZIP \u538B\u7F29\u5305\uFF08\u7F3A\u5C11\u76EE\u5F55\u5C3E\uFF09\u3002");
+        const entryCount = tail.readUInt16LE(eocdPos + 10);
+        const cdSize = tail.readUInt32LE(eocdPos + 12);
+        const cdOffset = tail.readUInt32LE(eocdPos + 16);
+        if (cdOffset === MAX_ZIP32 || cdSize === MAX_ZIP32) throw new Error("\u6682\u4E0D\u652F\u6301 ZIP64 \u683C\u5F0F\u5927\u5305\u3002");
+        const cd = await readSlice(cdOffset, cdSize);
+        const entries = [];
+        let p = 0;
+        for (let i = 0; i < entryCount && p + 46 <= cd.length; i++) {
+          if (cd.readUInt32LE(p) !== 33639248) throw new Error("\u5BFC\u5165\u5305\u76EE\u5F55\u635F\u574F\u3002");
+          const method = cd.readUInt16LE(p + 10);
+          const crc = cd.readUInt32LE(p + 16);
+          const compressedSize = cd.readUInt32LE(p + 20);
+          const uncompressedSize = cd.readUInt32LE(p + 24);
+          const nameLen = cd.readUInt16LE(p + 28);
+          const extraLen = cd.readUInt16LE(p + 30);
+          const commentLen = cd.readUInt16LE(p + 32);
+          const localOffset = cd.readUInt32LE(p + 42);
+          const rawName = cd.subarray(p + 46, p + 46 + nameLen).toString("utf8");
+          p += 46 + nameLen + extraLen + commentLen;
+          if (rawName.endsWith("/")) continue;
+          const clean = sanitizeZipPath(rawName);
+          if (!clean) continue;
+          entries.push({ path: clean, method, crc, compressedSize, uncompressedSize, localOffset });
+        }
+        async function readBuffer(entry) {
+          const local = await readSlice(entry.localOffset, 30);
+          if (local.readUInt32LE(0) !== 67324752) throw new Error(`\u65E0\u6CD5\u8BFB\u53D6\u6761\u76EE\uFF1A${entry.path}`);
+          const nameLen = local.readUInt16LE(26);
+          const extraLen = local.readUInt16LE(28);
+          const dataStart = entry.localOffset + 30 + nameLen + extraLen;
+          const raw = await readSlice(dataStart, entry.compressedSize);
+          let out;
+          if (entry.method === 0) out = Buffer.from(raw);
+          else if (entry.method === 8) out = zlib.inflateRawSync(raw);
+          else throw new Error(`\u4E0D\u652F\u6301\u7684\u538B\u7F29\u7B97\u6CD5\uFF08${entry.method}\uFF09\uFF1A${entry.path}`);
+          if (crc32(out) !== entry.crc) throw new Error(`\u6587\u4EF6\u6821\u9A8C\u5931\u8D25\uFF08\u5DF2\u635F\u574F\uFF09\uFF1A${entry.path}`);
+          return out;
+        }
+        const byPath = new Map(entries.map((e) => [e.path, e]));
+        return {
+          entries,
+          get: (relPath) => byPath.get(relPath) || null,
+          readBuffer,
+          readText: async (entry) => (await readBuffer(entry)).toString("utf8"),
+          close
+        };
+      } catch (error) {
+        await close();
+        throw error;
+      }
+    }
+    var PORTABLE_SKIP_SEGMENTS = /* @__PURE__ */ new Set([".obsidian", ".trash", ".git", ".local", "node_modules", "raw", "backups", "__MACOSX"]);
+    function isPortableVaultPath(relPath, { includeBinary = true } = {}) {
+      const clean = sanitizeZipPath(relPath);
+      if (!clean) return false;
+      const parts = clean.split("/");
+      if (parts.some((seg) => PORTABLE_SKIP_SEGMENTS.has(seg) || seg === ".DS_Store")) return false;
+      if (parts.some((seg) => seg.startsWith(".") && seg !== ".compiled.json" && seg !== ".gitignore")) return false;
+      if (clean.endsWith(".md")) return true;
+      if (clean === "_schema/kinds.yml" || clean === "_schema/fields.yml" || clean === "_schema/.compiled.json") return true;
+      if (clean === ".gitignore") return true;
+      if (!includeBinary) return false;
+      return /^(?:papers|deep-research|ideas|assets)\//.test(clean);
+    }
+    var SELF_CONTAINED_AI_GUIDE = `# Pinakes \u8BBA\u6587\u77E5\u8BC6\u5E93\u534F\u4F5C\u6307\u5357\uFF08\u81EA\u5305\u542B\u526F\u672C\uFF09
+
+\u672C\u6587\u4EF6\u968F Pinakes \u7814\u7A76\u5E93\u4E00\u8D77\u6253\u5305\uFF0C\u4F9B\u4EFB\u610F\u5177\u6709\u672C\u5730\u6587\u4EF6\u8BFB\u5199\u80FD\u529B\u7684 AI agent \u76F4\u63A5\u5728\u672C\u76EE\u5F55\u5F00\u5C55\u8BBA\u6587\u5F55\u5165\u3001\u6574\u7406\u4E0E\u8C03\u7814\uFF0C\u65E0\u9700\u989D\u5916\u4F9D\u8D56 Pinakes \u6E90\u7801\u4ED3\u5E93\u3002
+
+## 1. \u76EE\u5F55\u7ED3\u6784
+
+- \`\u3010\u7D22\u5F15\u3011\u7814\u7A76\u603B\u89C8.md\`\uFF1A\u603B\u5165\u53E3
+- \`papers/\u3010\u7D22\u5F15\u3011papers.md\`\uFF1A\u8BBA\u6587\u5E93\u5165\u53E3\uFF0C\u5305\u542B\u5404\u57DF\u7D22\u5F15\u4E0E \`_unfiled/\`\uFF08\u5F85\u5F52\u6863\uFF09
+- \`papers/<\u65B9\u5411\u540D>/\u3010\u7D22\u5F15\u3011<\u65B9\u5411\u540D>.md\`\uFF1A\u65B9\u5411\u7D22\u5F15\uFF08\`## \u8BBA\u6587\` \u8868\u683C\u5217\u51FA\u8BE5\u65B9\u5411\u5168\u90E8\u8BBA\u6587\uFF09
+- \`papers/<\u65B9\u5411\u540D>/\u3010\u5E74\u4EFD\u3011<slug>/\u3010\u5E74\u4EFD\u3011<slug>.md\`\uFF1A\u5355\u7BC7\u8BBA\u6587\u7B14\u8BB0\uFF0C\u4E0E\u540C\u540D PDF \u653E\u5728\u540C\u4E00\u6587\u4EF6\u5939
+- \`deep-research/\`\uFF1A\u591A\u8BBA\u6587\u6DF1\u5EA6\u8C03\u7814\u4E13\u9898\uFF08\`\u3010Deep Research\u3011<\u4E13\u9898>.md\`\uFF09
+- \`ideas/\`\uFF1A\u4E2A\u4EBA\u7814\u7A76\u60F3\u6CD5\u4E0E\u65B9\u6848\uFF08\`\u3010idea\u3011<\u540D\u5B57>.md\`\uFF09
+- \`_schema/\`\uFF1A\u5B9E\u4F53\u4E0E\u5B57\u6BB5\u5B9A\u4E49\u771F\u6E90
+
+## 2. \u8BBA\u6587\u7B14\u8BB0\u89C4\u8303
+
+### Frontmatter \u5FC5\u9700\u5B57\u6BB5
+\`\`\`yaml
+---
+title: "\u8BBA\u6587\u5B8C\u6574\u82F1\u6587\u6807\u9898"
+year: 2026
+slug: short-kebab-slug
+authors: ["First Author", "Second Author"]
+direction: "[[\u3010\u7D22\u5F15\u3011<\u65B9\u5411\u540D>]]"
+tags: ["tag-a", "tag-b"]
+reading: \u672A\u8BFB          # \u672A\u8BFB | \u5728\u8BFB | \u5DF2\u8BFB | \u7CBE\u8BFB
+importance: 3          # 1-5
+pdf: "\u30102026\u3011short-kebab-slug.pdf"
+summary: "\u4E00\u53E5\u8BDD\u6838\u5FC3\u95EE\u9898\u4E0E\u65B9\u6CD5"
+table_summary: "\u65B9\u5411\u7D22\u5F15\u8868\u7528\u7684\u7B80\u77ED\u4E00\u53E5\u8BDD"
+extends: []            # \u53EF\u9009\uFF1A\u5728\u67D0\u7BC7\u6280\u672F\u8DEF\u7EBF\u4E0A\u7EE7\u7EED\u6539\u8FDB
+uses: []               # \u53EF\u9009\uFF1A\u590D\u7528\u5177\u4F53\u6A21\u5757/\u635F\u5931/\u6570\u636E
+competes: []           # \u53EF\u9009\uFF1A\u540C\u95EE\u9898\u53E6\u4E00\u8DEF\u7EBF/\u5BF9\u6BD4\u57FA\u7EBF
+contradicts: []        # \u53EF\u9009\uFF1A\u53EF\u6BD4\u6761\u4EF6\u4E0B\u76F8\u53CD\u7ED3\u8BBA
+---
+\`\`\`
+
+### \u6B63\u6587\u4E09\u6BB5\u7ED3\u6784
+1. \`## \u6574\u4F53\u7EFC\u8FF0\`\uFF1A\u80CC\u666F\u52A8\u673A\u3001\u6838\u5FC3\u673A\u5236\u4E0E\u4E3B\u8981\u7ED3\u8BBA\uFF08\u4F9B\u8BBA\u6587\u5361\u7247\u5FEB\u901F\u9605\u8BFB\uFF09
+2. \`## \u8BBA\u6587\u7EC6\u8282\`\uFF1A\u65B9\u6CD5\u63A8\u5BFC\u3001\u516C\u5F0F\u3001\u67B6\u6784\u4E0E\u5173\u952E\u5B9E\u9A8C\uFF08\u5728\u5B8C\u6574\u7B14\u8BB0\u4E2D\u7CBE\u8BFB\uFF09
+3. \`## \u9605\u8BFB\u968F\u8BB0\`\uFF1A\u4EC5\u5B58\u653E\u7528\u6237\u4E2A\u4EBA\u7406\u89E3\u3001\u7591\u95EE\u4E0E\u542F\u53D1\uFF1B**AI \u5F55\u5165\u65F6\u4FDD\u7559\u7528\u6237\u5DF2\u6709\u968F\u8BB0\uFF0C\u4E0D\u64C5\u81EA\u675C\u64B0\u4E2A\u4EBA\u5224\u65AD**
+
+## 3. \u534F\u4F5C\u539F\u5219
+- \u5F55\u5165\u65B0\u8BBA\u6587\u524D\u5148\u67E5\u91CD\uFF0C\u907F\u514D\u91CD\u590D\u5EFA\u6863\u3002
+- \u5173\u7CFB\u8FB9\uFF08\`extends\` / \`uses\` / \`competes\` / \`contradicts\`\uFF09\u5FC5\u987B\u57FA\u4E8E\u8BBA\u6587\u660E\u786E\u4F9D\u636E\uFF0C\u4E0D\u51ED\u731C\u6D4B\u4E71\u8FDE\u3002
+- \u4FEE\u6539\u5DF2\u6709\u7B14\u8BB0\u65F6\uFF0C\u52A1\u5FC5\u4FDD\u7559\u7528\u6237\u8BBE\u7F6E\u7684 \`reading\`\u3001\`importance\` \u4E0E \`## \u9605\u8BFB\u968F\u8BB0\` \u5185\u5BB9\u3002
+- \u65B0\u589E\u6216\u79FB\u52A8\u8BBA\u6587\u540E\uFF0C\u540C\u6B65\u66F4\u65B0\u5BF9\u5E94\u65B9\u5411\u7684 \`\u3010\u7D22\u5F15\u3011<\u65B9\u5411\u540D>.md\` \u4E2D\u7684\u8BBA\u6587\u8868\u683C\u3002
+`;
+    function formatBytes2(bytes) {
+      const n = Number(bytes) || 0;
+      if (n < 1024) return `${n} B`;
+      if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+      if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+      return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    }
+    module2.exports = {
+      crc32,
+      sha256,
+      sanitizeZipPath,
+      createZipWriter,
+      openZipReader,
+      isPortableVaultPath,
+      SELF_CONTAINED_AI_GUIDE,
+      formatBytes: formatBytes2
+    };
+  }
+});
+
 // src/library-service.js
 var require_library_service = __commonJS({
   "src/library-service.js"(exports2, module2) {
     "use strict";
     var { createHash, randomUUID } = require("crypto");
+    var { execFile } = require("child_process");
+    var fs = require("fs/promises");
+    var os = require("os");
+    var { isAbsolute, dirname: parentDirectory, join: joinPath } = require("path");
+    var {
+      sha256,
+      createZipWriter,
+      openZipReader,
+      isPortableVaultPath,
+      SELF_CONTAINED_AI_GUIDE
+    } = require_library_bundle();
     var hash = (value) => createHash("sha256").update(typeof value === "string" ? value : Buffer.from(value)).digest("hex");
     var dirname = (path) => path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
-    function createLibraryService2({ app, plugin, model }) {
+    var LIBRARY_GITIGNORE = [
+      "# Obsidian \u5DE5\u4F5C\u533A\u548C\u672C\u673A\u63D2\u4EF6\u72B6\u6001\uFF0C\u4E0D\u5C5E\u4E8E\u8BBA\u6587\u5E93\u5185\u5BB9",
+      ".obsidian/workspace.json",
+      ".obsidian/workspace-mobile.json",
+      ".trash/",
+      ".DS_Store",
+      ".obsidian/plugins/*/data.json",
+      ".obsidian/plugins/*/data.json.bak",
+      ".obsidian/plugins/*/operations.json*",
+      ".obsidian/plugins/*/backups/",
+      ".obsidian/plugins/pinakes-explorer/activity.json*",
+      "# PDF \u539F\u6587\u4F53\u79EF\u5927\u4E14\u4E0D\u4F1A\u6539\u52A8\uFF0C\u7528\u6587\u4EF6\u540C\u6B65\u5DE5\u5177\u540C\u6B65\uFF1B\u8981\u7EB3\u5165 git \u65F6\u5220\u9664\u4E0B\u4E00\u884C",
+      "papers/**/*.pdf",
+      ""
+    ].join("\n");
+    var libraryPathspecs = [
+      ":(top,glob,icase)**/*.md",
+      ":(top,literal).gitignore",
+      ":(top,literal)_schema/kinds.yml",
+      ":(top,literal)_schema/fields.yml",
+      ":(top,literal)_schema/.compiled.json",
+      ":(top,glob,exclude)**/.*/**",
+      ":(top,glob,exclude,icase)**/node_modules/**",
+      ":(top,glob,exclude,icase)**/raw/**",
+      ":(top,glob,exclude,icase)**/backups/**"
+    ];
+    var gitStatusArgs = ["--no-optional-locks", "status", "--porcelain=v1", "-z", "-b", "--no-renames", "--untracked-files=all"];
+    var literalPaths = (files) => files.map(({ path }) => ":(top,literal)" + path);
+    var redactUrl = (value) => String(value || "").replace(/([a-z][a-z0-9+.-]*:\/\/)([^@\s/]+)@/gi, "$1***@");
+    function gitEnv() {
+      const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" };
+      if (process.platform !== "win32") {
+        const existing = (env.PATH || "").split(":").filter(Boolean);
+        for (const dir of ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]) {
+          if (!existing.includes(dir)) existing.push(dir);
+        }
+        env.PATH = existing.join(":");
+      }
+      return env;
+    }
+    function gitErrorHint(message) {
+      const text = String(message || "");
+      if (/Authentication failed|could not read Username|Terminal prompts disabled|Permission denied \(publickey\)|Repository not found/i.test(text))
+        return "\u8BF7\u68C0\u67E5 SSH \u5BC6\u94A5\u3001Git \u51ED\u636E\u6216\u8FDC\u7A0B\u4ED3\u5E93\u6743\u9650\u3002";
+      if (/Could not resolve host|Failed to connect|Connection timed out|Couldn't connect|Operation timed out|unable to access|timed out/i.test(text))
+        return "\u8BF7\u68C0\u67E5\u7F51\u7EDC\u8FDE\u63A5\u6216\u4EE3\u7406\u8BBE\u7F6E\u3002";
+      if (/non-fast-forward|fetch first|Updates were rejected/i.test(text))
+        return "\u8FDC\u7A0B\u5DF2\u6709\u66F4\u65B0\uFF0C\u8BF7\u5148\u70B9\u51FB\u300C\u540C\u6B65\u300D\u62C9\u53D6\u8FDC\u7A0B\u6539\u52A8\u540E\u518D\u63A8\u9001\u3002";
+      if (/cannot pull with rebase|You have unstaged changes|Please commit or stash them/i.test(text))
+        return "\u4ED3\u5E93\u4E2D\u6709\u540C\u6B65\u8303\u56F4\u4E4B\u5916\u7684\u672A\u63D0\u4EA4\u6539\u52A8\uFF0C\u8BF7\u5148\u5728\u7EC8\u7AEF\u5904\u7406\u540E\u518D\u62C9\u53D6\u3002";
+      return "";
+    }
+    var runGit = (args, cwd) => new Promise((resolve, reject) => {
+      const network = /^(fetch|pull|push|ls-remote)$/.test(args[0] || "");
+      execFile("git", args, { cwd, env: gitEnv(), maxBuffer: 16 << 20, timeout: network ? 6e4 : 2e4 }, (error, stdout, stderr) => {
+        if (!error) return resolve(stdout);
+        const timedOut = error.killed && error.signal === "SIGTERM" || error.code === "ETIMEDOUT";
+        const failure = new Error(timedOut ? "Git \u64CD\u4F5C\u8D85\u65F6\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u8FDE\u63A5\u6216\u4EE3\u7406\u8BBE\u7F6E\u3002" : redactUrl((stderr || error.message || "").trim()));
+        failure.code = timedOut ? "ETIMEDOUT" : error.code;
+        reject(failure);
+      });
+    });
+    function createLibraryService2({ app, plugin, model, run = runGit }) {
       const vault = app.vault;
       const journalPath = `${vault.configDir || ".obsidian"}/plugins/pinakes-explorer/operations.json`;
       let queue = Promise.resolve();
@@ -263,27 +663,400 @@ var require_library_service = __commonJS({
           throw new Error("\u5B9E\u4F53\u914D\u7F6E\u65E0\u6CD5\u8BFB\u53D6\uFF0C\u8BF7\u68C0\u67E5 _schema/.compiled.json\u3002");
         }
       }
-      async function snapshot() {
+      async function snapshot({ hierarchy = true } = {}) {
         const sc = await schema();
         const scan = sc.scan || model.DEFAULT_SCHEMA.scan;
         const files = vault.getMarkdownFiles().filter((f) => !f.path.split("/").some((s) => (scan.skip_dirs || []).includes(s)) && !(scan.skip_files || []).includes(f.basename));
-        const records = await Promise.all(files.map(async (f) => ({ path: f.path, basename: f.basename, content: await vault.read(f) })));
+        const readNote = typeof vault.cachedRead === "function" ? (f) => vault.cachedRead(f) : (f) => vault.read(f);
+        const records = [];
+        const BATCH = 32;
+        for (let i = 0; i < files.length; i += BATCH) {
+          const chunk = await Promise.all(files.slice(i, i + BATCH).map(async (f) => ({
+            path: f.path,
+            basename: f.basename,
+            content: await readNote(f)
+          })));
+          for (const rec of chunk) records.push(rec);
+        }
         let rootNote = plugin.settings.rootNote || "\u3010\u7D22\u5F15\u3011\u7814\u7A76\u603B\u89C8.md";
         if (!records.some((r) => r.path === rootNote)) {
           const root = records.find((r) => !r.path.includes("/") && /^【索引】/.test(r.basename));
-          if (root) {
-            rootNote = root.path;
-            plugin.settings.rootNote = rootNote;
-            await plugin.saveData(plugin.settings);
-          }
+          if (root) rootNote = root.path;
         }
-        const index = model.buildWikiIndex(records, { schema: sc, rootNote });
+        const index = model.buildWikiIndex(records, { schema: sc, rootNote: hierarchy ? rootNote : "\0" });
         return { schema: sc, records, index };
       }
       const paperRoot = (sc) => {
         var _a;
         return ((_a = Object.values(sc.kinds || {}).find((s) => s.member_kind === "paper" && s.root_dir)) == null ? void 0 : _a.root_dir) || "papers";
       };
+      const indexName = (name) => `\u3010\u7D22\u5F15\u3011${name}`;
+      const overviewPath = "\u3010\u7D22\u5F15\u3011\u7814\u7A76\u603B\u89C8.md";
+      const absolutePath = (value) => typeof value === "string" && !/[\x00-\x1f\x7f]/.test(value) && isAbsolute(value);
+      function localVaultPath() {
+        var _a, _b;
+        const path = (_b = (_a = vault.adapter).getBasePath) == null ? void 0 : _b.call(_a);
+        return absolutePath(path) ? path : null;
+      }
+      async function gitState() {
+        const base = localVaultPath();
+        if (!base) return { status: "unknown", root: "" };
+        for (let dir = base; ; dir = parentDirectory(dir)) {
+          if (await fs.access(joinPath(dir, ".git")).then(() => true, () => false))
+            return { status: dir === base ? "independent" : "nested", root: dir };
+          if (parentDirectory(dir) === dir) return { status: "none", root: "" };
+        }
+      }
+      async function initGit() {
+        return serial(async () => {
+          const base = localVaultPath();
+          if (!base) throw new Error("\u65E0\u6CD5\u786E\u8BA4\u5F53\u524D vault \u7684\u672C\u5730\u7EDD\u5BF9\u8DEF\u5F84\u3002");
+          const state = await gitState();
+          if (state.status === "independent") throw new Error("\u5F53\u524D\u5E93\u5DF2\u7ECF\u662F\u72EC\u7ACB git \u4ED3\u5E93\u3002");
+          let stage = "";
+          try {
+            await run(["init"], base);
+            stage = ".gitignore";
+            await ensureGitignore();
+            stage = "\u9996\u6B21\u63D0\u4EA4";
+            const { files } = await readGitChanges(base);
+            if (!files.length) throw new Error("\u6CA1\u6709\u53EF\u63D0\u4EA4\u7684\u8BBA\u6587\u5E93\u6587\u4EF6\uFF0C\u8BF7\u68C0\u67E5 .gitignore\u3002");
+            await run(["add", "-A", "--", ...literalPaths(files)], base);
+            await run(["commit", "-m", "\u521D\u59CB\u5316\u8BBA\u6587\u5E93"], base);
+          } catch (error) {
+            if (!stage) {
+              const reason2 = error.code === "ENOENT" ? "\u6CA1\u6709\u627E\u5230 git \u547D\u4EE4\uFF0C\u8BF7\u5148\u5B89\u88C5 git\u3002" : error.message;
+              throw new Error(`\u672A\u521D\u59CB\u5316 git \u4ED3\u5E93\uFF0C\u6CA1\u6709\u4FEE\u6539\u4EFB\u4F55\u6587\u4EF6\uFF1A${reason2}`);
+            }
+            const hint = /user\.name|user\.email|identity|\bident\b/i.test(error.message) ? "\u8BF7\u5148\u8BBE\u7F6E git \u7684 user.name \u548C user.email\u3002" : "";
+            const reason = error.message.trim().replace(/\s*\n+\s*/g, " ");
+            throw new Error(`\u5DF2\u521D\u59CB\u5316 git \u4ED3\u5E93\uFF0C\u4F46${stage}\u672A\u5B8C\u6210\uFF1A${reason} ${hint}\u8BF7\u6838\u5BF9\u6587\u4EF6\u540E\uFF0C\u5728\u8BBA\u6587\u5E93\u7A97\u53E3\u91CD\u65B0\u63D0\u4EA4\u3002`);
+          }
+          return state;
+        });
+      }
+      async function ensureGitignore() {
+        const existing = await vault.adapter.exists(".gitignore") ? await vault.adapter.read(".gitignore") : "";
+        const present = new Set(existing.split(/\r?\n/).map((line) => line.trim()));
+        const missing = LIBRARY_GITIGNORE.split("\n").filter((line) => line && !line.startsWith("#") && !present.has(line));
+        if (!missing.length) return 0;
+        const text = existing ? existing.replace(/\s*$/, "\n") : "";
+        await vault.adapter.write(".gitignore", text + (existing ? "# Pinakes\uFF1A\u672C\u673A\u72B6\u6001\u4E0E PDF \u539F\u6587\n" : "") + missing.join("\n") + "\n");
+        return missing.length;
+      }
+      async function readGitChanges(base) {
+        const records = (await run([...gitStatusArgs, "--", ...libraryPathspecs], base)).split("\0");
+        const header = records.shift() || "";
+        const files = records.filter(Boolean).map((line) => ({ status: line.slice(0, 2), path: line.slice(3) }));
+        return { header, files };
+      }
+      async function gitInProgress(base) {
+        for (const [marker, label] of [["rebase-merge", "rebase"], ["rebase-apply", "rebase"], ["MERGE_HEAD", "merge"], ["CHERRY_PICK_HEAD", "cherry-pick"]]) {
+          if (await fs.access(joinPath(base, ".git", marker)).then(() => true, () => false)) return label;
+        }
+        return "";
+      }
+      async function syncPreview() {
+        var _a;
+        const base = localVaultPath();
+        const state = await gitState();
+        const result = { status: state.status, root: state.root, branch: "", files: [], changed: 0, ahead: 0, behind: 0, remote: "", upstream: false, unborn: false, inProgress: "" };
+        if (state.status !== "independent") return result;
+        const { header, files } = await readGitChanges(base);
+        result.files = files;
+        result.changed = result.files.length;
+        result.unborn = /^## (?:No commits yet on |Initial commit on )/.test(header);
+        result.branch = header.replace(/^## (?:No commits yet on |Initial commit on )?/, "").replace(/\.\.\..*$/, "").trim();
+        result.detached = result.branch === "HEAD (no branch)";
+        result.inProgress = await gitInProgress(base);
+        result.conflicted = !!result.inProgress || result.files.some(({ status }) => /^(DD|AU|UD|UA|DU|AA|UU)$/.test(status));
+        result.upstream = /\.\.\./.test(header);
+        result.ahead = Number((/\[.*?\bahead (\d+)/.exec(header) || [])[1] || 0);
+        result.behind = Number((/\[.*?\bbehind (\d+)/.exec(header) || [])[1] || 0);
+        const remotes = (await run(["remote"], base)).split("\n").map((name) => name.trim()).filter(Boolean);
+        const tracking = ((_a = /\.\.\.([^ ]+)/.exec(header)) == null ? void 0 : _a[1]) || "";
+        result.remote = result.upstream ? remotes.find((name) => tracking === name + "/" + result.branch) || "" : remotes.length === 1 ? remotes[0] : "";
+        result.remoteBlocked = remotes.length > 0 && !result.remote;
+        result.upstreamGone = /\[gone\]$/.test(header);
+        return result;
+      }
+      async function syncDetails(preview = null) {
+        const base = localVaultPath();
+        const info = preview || await syncPreview();
+        if (info.status !== "independent" || !base) return { remoteUrl: "", commits: [] };
+        let remoteUrl = "";
+        if (info.remote) {
+          try {
+            remoteUrl = redactUrl((await run(["remote", "get-url", info.remote], base)).trim());
+          } catch (_) {
+            remoteUrl = "";
+          }
+        }
+        let commits = [];
+        if (!info.unborn) {
+          try {
+            const raw = await run(["log", "-n", "5", "--format=%h%x1f%cs%x1f%s"], base);
+            commits = raw.split("\n").filter(Boolean).map((line) => {
+              const [hash2, date, ...rest] = line.split("");
+              return { hash: hash2 || "", date: date || "", message: rest.join("") || "" };
+            }).filter((entry) => entry.hash);
+          } catch (_) {
+            commits = [];
+          }
+        }
+        return { remoteUrl, commits };
+      }
+      async function fetchRemote() {
+        return serial(async () => {
+          const base = localVaultPath();
+          if (!base) throw new Error("\u65E0\u6CD5\u786E\u8BA4\u5F53\u524D vault \u7684\u672C\u5730\u7EDD\u5BF9\u8DEF\u5F84\u3002");
+          const before = await syncPreview();
+          if (before.status !== "independent")
+            throw new Error(before.status === "nested" ? "\u5F53\u524D\u5E93\u6CA1\u6709\u81EA\u5DF1\u7684 git \u4ED3\u5E93\uFF0C\u8BF7\u5148\u521D\u59CB\u5316\u3002" : "\u5F53\u524D\u5E93\u8FD8\u6CA1\u6709 git \u4ED3\u5E93\uFF0C\u8BF7\u5148\u521D\u59CB\u5316\u3002");
+          if (!before.remote) throw new Error("\u8FD8\u6CA1\u6709\u914D\u7F6E\u8FDC\u7A0B\u4ED3\u5E93\uFF0C\u8BF7\u5148\u8BBE\u7F6E\u8FDC\u7A0B\u5730\u5740\u3002");
+          try {
+            await run(["fetch", "--prune", before.remote], base);
+          } catch (error) {
+            const detail = redactUrl(String(error.message || "").trim());
+            const hint = gitErrorHint(detail);
+            throw new Error(`\u68C0\u67E5\u8FDC\u7A0B\u5931\u8D25\uFF1A${detail}${hint ? "\u3002" + hint : ""}`);
+          }
+          return syncPreview();
+        });
+      }
+      async function setRemote(rawUrl) {
+        return serial(async () => {
+          const base = localVaultPath();
+          if (!base) throw new Error("\u65E0\u6CD5\u786E\u8BA4\u5F53\u524D vault \u7684\u672C\u5730\u7EDD\u5BF9\u8DEF\u5F84\u3002");
+          const state = await gitState();
+          if (state.status !== "independent")
+            throw new Error(state.status === "nested" ? "\u5F53\u524D\u5E93\u6CA1\u6709\u81EA\u5DF1\u7684 git \u4ED3\u5E93\uFF0C\u8BF7\u5148\u521D\u59CB\u5316\u3002" : "\u5F53\u524D\u5E93\u8FD8\u6CA1\u6709 git \u4ED3\u5E93\uFF0C\u8BF7\u5148\u521D\u59CB\u5316\u3002");
+          const url = String(rawUrl || "").trim();
+          if (!url) throw new Error("\u8BF7\u8F93\u5165\u8FDC\u7A0B\u4ED3\u5E93\u5730\u5740\u3002");
+          if (/[\s\x00-\x1f\x7f]/.test(url) || url.startsWith("-"))
+            throw new Error("\u8FDC\u7A0B\u4ED3\u5E93\u5730\u5740\u683C\u5F0F\u4E0D\u6B63\u786E\uFF0C\u8BF7\u68C0\u67E5\u662F\u5426\u6709\u591A\u4F59\u7A7A\u683C\u6216\u975E\u6CD5\u5B57\u7B26\u3002");
+          const valid = /^(?:https?:\/\/|ssh:\/\/|git:\/\/|file:\/\/|[^:@/\s]+@[^:/\s]+:.+)/i.test(url) || isAbsolute(url);
+          if (!valid) throw new Error("\u8BF7\u8F93\u5165\u5B8C\u6574\u7684 Git \u8FDC\u7A0B\u5730\u5740\uFF08\u5982 https://... \u6216 git@...\uFF09\u3002");
+          const remotes = (await run(["remote"], base)).split("\n").map((name2) => name2.trim()).filter(Boolean);
+          const name = remotes.includes("origin") ? "origin" : remotes.length === 1 ? remotes[0] : "origin";
+          try {
+            await run(remotes.includes(name) ? ["remote", "set-url", name, url] : ["remote", "add", name, url], base);
+          } catch (error) {
+            throw new Error(`\u4FDD\u5B58\u8FDC\u7A0B\u4ED3\u5E93\u5931\u8D25\uFF1A${redactUrl(String(error.message || "").trim())}`);
+          }
+          return { remote: name, url: redactUrl(url) };
+        });
+      }
+      async function syncLibrary({ message = "", expected = null, uploadOnly = false } = {}) {
+        return serial(async () => {
+          const base = localVaultPath();
+          if (!base) throw new Error("\u65E0\u6CD5\u786E\u8BA4\u5F53\u524D vault \u7684\u672C\u5730\u7EDD\u5BF9\u8DEF\u5F84\u3002");
+          const state = await gitState();
+          if (state.status !== "independent")
+            throw new Error(state.status === "nested" ? "\u5F53\u524D\u5E93\u6CA1\u6709\u81EA\u5DF1\u7684 git \u4ED3\u5E93\uFF0C\u8BF7\u5148\u521D\u59CB\u5316\u3002" : "\u5F53\u524D\u5E93\u8FD8\u6CA1\u6709 git \u4ED3\u5E93\uFF0C\u8BF7\u5148\u521D\u59CB\u5316\u3002");
+          const before = await syncPreview();
+          if (expected && JSON.stringify([expected.branch, expected.remote, expected.files]) !== JSON.stringify([before.branch, before.remote, before.files]))
+            throw new Error("\u5F85\u63D0\u4EA4\u6E05\u5355\u5DF2\u53D8\u5316\u3002\u8BF7\u91CD\u65B0\u68C0\u67E5\u540E\u518D\u63D0\u4EA4\u3002");
+          if (before.detached || before.conflicted) throw new Error("\u8BF7\u5148\u5207\u6362\u5230\u5206\u652F\u5E76\u89E3\u51B3 Git \u51B2\u7A81\uFF0C\u518D\u540C\u6B65\u8BBA\u6587\u5E93\u3002");
+          if (uploadOnly && (!before.remote || before.upstreamGone))
+            throw new Error("\u8BF7\u5148\u914D\u7F6E\u53EF\u7528\u7684\u8FDC\u7A0B\u5206\u652F\uFF0C\u518D\u4E0A\u4F20\u8BBA\u6587\u5E93\u3002");
+          const outcome = { changed: before.changed, committed: false, pulled: false, pushed: false, remote: before.remote };
+          if (before.changed) {
+            const paths = literalPaths(before.files);
+            await run(["add", "-A", "--", ...paths], base);
+            const commitMsg = String(message || "").trim() || `\u540C\u6B65\u8BBA\u6587\u5E93\uFF1A${before.changed} \u4E2A\u6587\u4EF6`;
+            try {
+              await run(["commit", "--only", "-m", commitMsg, "--", ...paths], base);
+            } catch (error) {
+              const hint = /user\.name|user\.email|identity|\bident\b/i.test(error.message) ? "\u8BF7\u5148\u8BBE\u7F6E git \u7684 user.name \u548C user.email\u3002" : "";
+              throw new Error(`\u63D0\u4EA4\u672A\u5B8C\u6210\uFF0C\u7B14\u8BB0\u6587\u4EF6\u7684\u5185\u5BB9\u6CA1\u6709\u88AB\u6539\u52A8\uFF1A${String(error.message).trim().replace(/\s*\n+\s*/g, " ")} ${hint}`);
+            }
+            outcome.committed = true;
+          }
+          if (!before.remote || before.upstreamGone || before.unborn && !outcome.committed) {
+            outcome.remaining = (await syncPreview()).changed;
+            return outcome;
+          }
+          const fail = (action, error) => {
+            const detail = redactUrl(String(error.message || "").trim());
+            const hint = gitErrorHint(detail);
+            throw new Error(`${outcome.committed ? "\u5DF2\u63D0\u4EA4\u672C\u5730\u6539\u52A8\uFF0C" : "\u672A\u521B\u5EFA\u65B0\u63D0\u4EA4\uFF0C"}\u4F46${action}\u5931\u8D25\uFF1A${detail}\u3002${hint ? hint : ""}\u672C\u5730\u63D0\u4EA4\u5DF2\u4FDD\u7559\u3002`);
+          };
+          if (before.upstream && !uploadOnly) {
+            try {
+              await run(["pull", "--rebase", before.remote, before.branch], base);
+              outcome.pulled = true;
+            } catch (error) {
+              if (!/\bCONFLICT\b|could not apply/i.test(error.message)) fail("\u62C9\u53D6", error);
+              let kept = "\u672C\u5730\u63D0\u4EA4\u548C\u6587\u4EF6\u4FDD\u6301\u539F\u6837";
+              try {
+                await run(["rebase", "--abort"], base);
+              } catch (abortError) {
+                kept = `\u672A\u80FD\u81EA\u52A8\u9000\u56DE\u540C\u6B65\u524D\u72B6\u6001\uFF08${String(abortError.message).trim()}\uFF09`;
+              }
+              throw new Error(`\u8FDC\u7A0B\u548C\u672C\u5730\u6539\u52A8\u4E86\u540C\u4E00\u5904\uFF0C\u540C\u6B65\u5DF2\u505C\u6B62\uFF0C${kept}\u3002\u53EF\u5B89\u88C5 obsidian-git \u5728\u5B83\u7684\u51B2\u7A81\u754C\u9762\u5904\u7406\uFF0C\u6216\u5728\u6B64\u76EE\u5F55\u8FD0\u884C git pull --rebase \u540E\u624B\u52A8\u89E3\u51B3\u3002`);
+            }
+          }
+          try {
+            await run(before.upstream ? ["push", before.remote, before.branch] : ["push", "-u", before.remote, before.branch], base);
+            outcome.pushed = true;
+          } catch (error) {
+            fail("\u63A8\u9001", error);
+          }
+          outcome.remaining = (await syncPreview()).changed;
+          return outcome;
+        });
+      }
+      function indexNote(kind, title, body) {
+        return `---
+kind: ${kind}
+title: ${JSON.stringify(title)}
+---
+
+${body}`;
+      }
+      async function preflightAttachment() {
+        var _a, _b, _c, _d;
+        const state = await snapshot({ hierarchy: false });
+        const { index } = state;
+        const nodes = [...index.nodes.values()];
+        const papers = nodes.filter((n) => n.kind === "paper");
+        const root = paperRoot(state.schema);
+        const hasSchema = await vault.adapter.exists("_schema/.compiled.json");
+        const libraryPath = `${root}/${indexName(root)}.md`;
+        const library = nodes.find((n) => n.path === libraryPath && n.kind === "library") || nodes.find((n) => n.kind === "library" && dirname(n.path) === root);
+        const configured = plugin.settings.rootNote;
+        const roots = nodes.filter((n) => n.kind === "root" || n.path === configured && n.kind !== "paper" && !dirname(n.path));
+        const selectedRoot = roots.find((n) => n.path === configured) || (roots.length === 1 ? roots[0] : null);
+        const fmByPath = new Map(state.records.map((r) => [r.path, model.parseFrontmatter(r.content)]));
+        const pdfPaths = /* @__PURE__ */ new Set(), missingPdf = [], groups = /* @__PURE__ */ new Map(), unsupported = [];
+        for (const paper of papers) {
+          const parent = dirname(paper.path);
+          const target = (_a = fmByPath.get(paper.path)) == null ? void 0 : _a.pdf;
+          const pdfPath = typeof target === "string" && /^[^/\\]+[.]pdf$/i.test(target.trim()) ? `${parent ? parent + "/" : ""}${target.trim()}` : null;
+          const pdf = pdfPath && fileAt(pdfPath);
+          if (pdf && !pdf.children && ((_b = pdf.extension) == null ? void 0 : _b.toLowerCase()) === "pdf") pdfPaths.add(pdfPath);
+          else missingPdf.push({ path: paper.path, reference: target || "" });
+          const parts = paper.path.split("/");
+          if (parts.length !== 4 || parts[0] !== root || parts[2] !== paper.basename || parts[3] !== `${paper.basename}.md` || !/^【\d{4}】[^/]+$/.test(paper.basename)) {
+            unsupported.push(paper.path);
+            continue;
+          }
+          const dir = `${root}/${parts[1]}`;
+          if (!groups.has(dir)) groups.set(dir, []);
+          groups.get(dir).push(paper.path);
+        }
+        const compatible = papers.length > 0 || !!library;
+        const blockers = [];
+        const plan = [];
+        async function propose(path, content) {
+          const base = path.split("/").pop().replace(/\.md$/, "");
+          if (index.byBasename.has(base) || fileAt(path) || await vault.adapter.exists(path)) blockers.push(path);
+          else plan.push({ path, content });
+        }
+        if (compatible && !index.basenameCollisions && root === "papers" && !unsupported.length) {
+          if (!library) {
+            const domains = nodes.filter((n) => n.kind === "domain" && dirname(n.path) === root);
+            const links = domains.map((n) => `- [[${n.basename}]]`).join("\n");
+            const unfiled = `${root}/_unfiled`;
+            const pending = groups.has(unfiled) || nodes.some((n) => n.kind === "partition" && dirname(n.path) === unfiled);
+            await propose(libraryPath, indexNote(
+              "library",
+              indexName(root),
+              `## \u5927\u7C7B\u522B
+
+${links ? links + "\n\n" : ""}## \u5F85\u5F52\u6863
+${pending ? "\n- [[\u3010\u7D22\u5F15\u3011_unfiled]]\n" : ""}`
+            ));
+          }
+          for (const [dir, children] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
+            if (nodes.some((n) => dirname(n.path) === dir && model.isPaperContainer(n, state.schema))) continue;
+            const name = dir.split("/").pop();
+            const kind = name === "_unfiled" ? "partition" : "direction";
+            const title = indexName(name);
+            await propose(`${dir}/${title}.md`, indexNote(
+              kind,
+              title,
+              model.buildIndexSection({ children }, index.nodes, (_c = state.schema.kinds[kind]) == null ? void 0 : _c.index_columns)
+            ));
+          }
+          if (!roots.length && !blockers.includes(libraryPath)) {
+            const base = ((library == null ? void 0 : library.path) || libraryPath).split("/").pop().replace(/\.md$/, "");
+            await propose(overviewPath, indexNote("root", indexName("\u7814\u7A76\u603B\u89C8"), `## \u5927\u7C7B\u522B
+
+- [[${base}]]
+`));
+          }
+        }
+        return {
+          vaultName: ((_d = vault.getName) == null ? void 0 : _d.call(vault)) || "\u5F53\u524D vault",
+          vaultPath: localVaultPath(),
+          compatible,
+          agentSupported: compatible && hasSchema && root === "papers" && !unsupported.length && !index.basenameCollisions,
+          hasSchema,
+          root,
+          paperCount: papers.length,
+          pdfCount: pdfPaths.size,
+          roots,
+          selectedRoot: (selectedRoot == null ? void 0 : selectedRoot.path) || "",
+          libraryPath: (library == null ? void 0 : library.path) || null,
+          missingPdf,
+          dangling: index.dangling,
+          basenameCollisions: index.basenameCollisions,
+          unsupported,
+          plan,
+          blockers,
+          git: await gitState()
+        };
+      }
+      async function confirmAttachment({ rootNote = "", indexes = null } = {}) {
+        return serial(async () => {
+          const latest = await preflightAttachment();
+          if (!latest.compatible) throw new Error("\u5F53\u524D vault \u5C1A\u672A\u8BC6\u522B\u4E3A Pinakes \u8BBA\u6587\u5E93\u3002");
+          if (indexes && (!latest.plan.length || JSON.stringify(indexes) !== JSON.stringify(latest.plan)))
+            throw new Error("\u63A5\u5165\u9884\u68C0\u7ED3\u679C\u5DF2\u7ECF\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9884\u68C0\u3002\u6CA1\u6709\u8986\u76D6\u4EFB\u4F55\u6587\u4EF6\u3002");
+          const picked = rootNote || ((indexes == null ? void 0 : indexes.some((entry) => entry.path === overviewPath)) ? overviewPath : "");
+          if (picked && !latest.roots.some((n) => n.path === picked) && !(indexes == null ? void 0 : indexes.some((entry) => entry.path === picked)))
+            throw new Error("\u9009\u4E2D\u7684\u6839\u7D22\u5F15\u5DF2\u79FB\u52A8\u6216\u4E0D\u5728\u5F53\u524D\u5E93\uFF0C\u8BF7\u91CD\u65B0\u9884\u68C0\u3002");
+          const created = [];
+          try {
+            for (const item of indexes || []) {
+              if (fileAt(item.path) || await vault.adapter.exists(item.path)) throw new Error(`\u76EE\u6807\u5DF2\u5B58\u5728\uFF1A${item.path}`);
+              await vault.create(item.path, item.content);
+              created.push(item.path);
+            }
+            if (picked && picked !== plugin.settings.rootNote) {
+              const settings = { ...plugin.settings, rootNote: picked };
+              await plugin.saveData(settings);
+              plugin.settings.rootNote = picked;
+            }
+          } catch (error) {
+            if (created.length) throw new Error(`${error.message}\u3002\u5DF2\u65B0\u5EFA\uFF1A${created.join("\u3001")}\u3002\u53EF\u91CD\u65B0\u9884\u68C0\u4EE5\u8865\u5EFA\u5176\u4F59\u7D22\u5F15\u3002`);
+            throw error;
+          }
+          return { created, rootNote: picked };
+        });
+      }
+      function attachmentIngestPrompt(repoPath, preflight) {
+        const target = localVaultPath();
+        if (!target || target !== preflight.vaultPath) throw new Error("\u65E0\u6CD5\u786E\u8BA4\u5F53\u524D vault \u7684\u672C\u5730\u7EDD\u5BF9\u8DEF\u5F84\uFF0C\u8BF7\u91CD\u65B0\u9884\u68C0\u3002");
+        if (!preflight.agentSupported) throw new Error("\u6B64\u5E93\u5C1A\u672A\u6EE1\u8DB3 Pinakes CLI \u7684\u63A5\u5165\u6761\u4EF6\uFF0C\u8BF7\u5148\u68C0\u67E5\u9884\u68C0\u7ED3\u679C\u3002");
+        const repo = typeof repoPath === "string" ? repoPath.trim() : "";
+        if (!absolutePath(repo)) throw new Error("\u8BF7\u8F93\u5165 agent \u53EF\u4EE5\u8BBF\u95EE\u7684 Pinakes \u6E90\u7801\u4ED3\u5E93\u7EDD\u5BF9\u8DEF\u5F84\u3002");
+        return [
+          "\u8BF7\u6309 Pinakes \u89C4\u8303\u5B8C\u6574 ingest\uFF0C\u5199\u5165\u5E76\u9A8C\u8BC1\u4EE5\u4E0B\u552F\u4E00\u76EE\u6807\u5E93\u3002",
+          "",
+          `\u6E90\u7801\u4ED3\u5E93\uFF08\u89C4\u8303\u3001CLI \u548C\u6D4B\u8BD5\uFF09\uFF1A${JSON.stringify(repo)}`,
+          `\u76EE\u6807\u77E5\u8BC6\u5E93\uFF08\u8BBA\u6587\u3001PDF\u3001\u7D22\u5F15\u548C\u65E5\u5FD7\uFF09\uFF1A${JSON.stringify(target)}`,
+          "\u8BBA\u6587\uFF1A<\u66FF\u6362\u4E3A\u6807\u9898\u3001\u94FE\u63A5\u6216 PDF \u8DEF\u5F84>",
+          "",
+          "\u5148\u786E\u8BA4\u4EE5\u4E0A\u76EE\u5F55\u53EF\u8BBF\u95EE\uFF0C\u5E76\u9605\u8BFB\u6E90\u7801\u4ED3\u5E93\u7684 AGENTS.md\u3001docs/maintenance.md\u3001docs/wiki-conventions.md\uFF08\u7279\u522B\u662F \xA76.3\u2013\xA76.6 \u548C \xA77\uFF09\uFF0C\u4EE5\u53CA\u76EE\u6807\u76EE\u5F55\u9002\u7528\u7684 agent \u7EA6\u5B9A\u3002",
+          "\u4ECE\u6E90\u7801\u4ED3\u5E93\u8FD0\u884C\u5DE5\u5177\uFF0C\u5E76\u663E\u5F0F\u628A\u76EE\u6807\u77E5\u8BC6\u5E93\u7684\u7EDD\u5BF9\u8DEF\u5F84\u4F20\u7ED9\u6BCF\u4E2A\u547D\u4EE4\u3002\u67E5\u91CD\u3001\u9605\u8BFB\u539F\u6587\u3001\u5B8C\u6210\u7B14\u8BB0\uFF0C\u4FDD\u7559\u5DF2\u6709\u9605\u8BFB\u968F\u8BB0\u3001\u5173\u7CFB\u3001\u8BC4\u5206\u4E0E\u72B6\u6001\u3002",
+          "\u7528 python3 tools/research_wiki.py rebuild-index <\u76EE\u6807\u5E93> \u9884\u89C8\u540E\u52A0 --apply\uFF1B\u5BF9\u540C\u4E00\u5E93\u6267\u884C python3 tools/lint.py --wiki-dir <\u76EE\u6807\u5E93>\u3001node src/test.js <\u76EE\u6807\u5E93> --external \u548C python3 tools/research_wiki.py log <\u76EE\u6807\u5E93> <\u8BB0\u5F55>\u3002",
+          "\u76EE\u6807\u5E93\u5982\u679C\u4F7F\u7528 git\uFF1A\u5F00\u59CB\u524D\u8FD0\u884C git status \u5E76\u8BB0\u4E0B\u5F53\u524D\u63D0\u4EA4\uFF1B\u5199\u5165\u540E\u628A\u6539\u52A8\u7559\u5728\u5DE5\u4F5C\u533A\uFF0C\u4E0D\u8981\u6267\u884C commit\u3001push\u3001stash\u3001reset\u3001checkout \u6216 clean\uFF0C\u7531\u6211\u7528 git diff \u5BA1\u9605\u540E\u63D0\u4EA4\u3002\u53EA\u6709\u6211\u660E\u786E\u8981\u6C42\u65F6\u624D\u63D0\u4EA4\u3002\u9700\u8981\u64A4\u9500\u65F6\u53EA\u8FD8\u539F\u672C\u6B21\u5199\u5165\u7684\u6587\u4EF6\u3002",
+          "\u82E5\u76EE\u6807\u5E93\u4E0D\u53EF\u8BBF\u95EE\u3001\u8DEF\u5F84\u4E0D\u660E\u786E\u6216\u68C0\u67E5\u5931\u8D25\uFF0C\u8BF7\u8BF4\u660E\u5E76\u505C\u6B62\u76F8\u5173\u5199\u5165\uFF1B\u4E0D\u8981\u56DE\u9000\u5230\u6E90\u7801\u4ED3\u5E93\u7684 wiki/\uFF0C\u4E5F\u4E0D\u8981\u628A\u9ED8\u8BA4\u5E93\u7684\u6D4B\u8BD5\u5F53\u6210\u76EE\u6807\u5E93\u9A8C\u8BC1\u3002"
+        ].join("\n");
+      }
       async function ensurePaperStructure() {
         const sc = await schema();
         const root = paperRoot(sc);
@@ -796,6 +1569,308 @@ ${kind === "idea" ? "stage: \u5F85\u505A\n" : ""}---
           return { deleted: true, backupDir, warning: null };
         });
       }
+      async function resolveBundleSource(source) {
+        if (typeof source === "string" || source instanceof Uint8Array || Buffer.isBuffer(source) || source instanceof ArrayBuffer) {
+          return source;
+        }
+        if (source && typeof source.path === "string" && isAbsolute(source.path)) {
+          if (await fs.access(source.path).then(() => true, () => false)) return source.path;
+        }
+        if (source && typeof source.arrayBuffer === "function") {
+          return Buffer.from(await source.arrayBuffer());
+        }
+        throw new Error("\u8BF7\u9009\u62E9\u6709\u6548\u7684 .pinakes.zip \u6216 .zip \u6587\u4EF6\u3002");
+      }
+      async function defaultBundlePath(mode = "notes") {
+        var _a, _b;
+        const safeName = (((_a = vault.getName) == null ? void 0 : _a.call(vault)) || "Pinakes").replace(/[\\/:*?"<>|\s]+/g, "-").replace(/^-+|-+$/g, "") || "Pinakes";
+        const now = /* @__PURE__ */ new Date();
+        const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+        const fileName = `Pinakes-${safeName}-${stamp}-${mode === "full" ? "full" : "notes"}.pinakes.zip`;
+        const home = ((_b = os.homedir) == null ? void 0 : _b.call(os)) || "";
+        const downloads = home ? joinPath(home, "Downloads") : "";
+        if (downloads && await fs.access(downloads).then(() => true, () => false)) return joinPath(downloads, fileName);
+        if (home && await fs.access(home).then(() => true, () => false)) return joinPath(home, fileName);
+        const base = localVaultPath();
+        return base ? joinPath(parentDirectory(base), fileName) : null;
+      }
+      async function readVaultBytes(relPath) {
+        const base = localVaultPath();
+        const file = fileAt(relPath);
+        if (file && !file.children) {
+          if (relPath.endsWith(".md") || /\.(?:yml|yaml|json|txt)$/i.test(relPath)) {
+            return Buffer.from(await vault.read(file), "utf8");
+          }
+          if (base) {
+            try {
+              return await fs.readFile(joinPath(base, relPath));
+            } catch (_) {
+            }
+          }
+          return Buffer.from(await vault.readBinary(file));
+        }
+        if (await vault.adapter.exists(relPath)) {
+          if (relPath.endsWith(".md") || /\.(?:yml|yaml|json|txt)$/i.test(relPath) || relPath === ".gitignore") {
+            return Buffer.from(await vault.adapter.read(relPath), "utf8");
+          }
+          if (base) {
+            try {
+              return await fs.readFile(joinPath(base, relPath));
+            } catch (_) {
+            }
+          }
+          return Buffer.from(await vault.adapter.readBinary(relPath));
+        }
+        return null;
+      }
+      async function collectPortablePaths(includeBinary) {
+        const found = /* @__PURE__ */ new Set();
+        const listed = typeof vault.getFiles === "function" ? vault.getFiles() : vault.getMarkdownFiles();
+        for (const f of listed) {
+          if (isPortableVaultPath(f.path, { includeBinary })) found.add(f.path);
+        }
+        const base = localVaultPath();
+        if (includeBinary && base) {
+          const walk = async (rel) => {
+            let items = [];
+            try {
+              items = await fs.readdir(rel ? joinPath(base, rel) : base, { withFileTypes: true });
+            } catch (_) {
+              return;
+            }
+            for (const item of items) {
+              const next = rel ? `${rel}/${item.name}` : item.name;
+              if (item.isDirectory()) {
+                if ([".obsidian", ".trash", ".git", ".local", "node_modules", "raw", "backups", "__MACOSX"].includes(item.name)) continue;
+                if (item.name.startsWith(".")) continue;
+                await walk(next);
+              } else if (item.isFile() && isPortableVaultPath(next, { includeBinary: true })) {
+                found.add(next);
+              }
+            }
+          };
+          await walk("");
+        }
+        for (const extra of ["_schema/kinds.yml", "_schema/fields.yml", "_schema/.compiled.json", ".gitignore"]) {
+          if (await vault.adapter.exists(extra)) found.add(extra);
+        }
+        return [...found].sort();
+      }
+      async function exportBundle({ mode = "notes", includeAiGuide = true, outputPath = void 0, onProgress = null } = {}) {
+        return serial(async () => {
+          var _a;
+          const includeBinary = mode === "full";
+          const targetPath = outputPath === void 0 ? await defaultBundlePath(mode) : outputPath;
+          const tmpPath = targetPath ? `${targetPath}.tmp-${process.pid}-${Date.now()}` : null;
+          const paths = await collectPortablePaths(includeBinary);
+          const writer = await createZipWriter(tmpPath);
+          const manifestFiles = [];
+          let paperCount = 0;
+          let pdfCount = 0;
+          try {
+            const total = paths.length + (includeAiGuide ? 1 : 0);
+            let done = 0;
+            for (const relPath of paths) {
+              const buf = await readVaultBytes(relPath);
+              if (!buf) continue;
+              await writer.addFile(relPath, buf);
+              manifestFiles.push({ path: relPath, size: buf.length, sha256: sha256(buf) });
+              if (/^papers\/[^/]+\/【\d{4}】[^/]+\/【\d{4}】[^/]+\.md$/.test(relPath)) paperCount++;
+              if (/\.pdf$/i.test(relPath)) pdfCount++;
+              done++;
+              if (onProgress && (done === total || done % 8 === 0)) onProgress({ done, total, current: relPath });
+            }
+            if (includeAiGuide) {
+              const guideBuf = Buffer.from(SELF_CONTAINED_AI_GUIDE, "utf8");
+              if (!paths.includes("_pinakes/AI-GUIDE.md")) {
+                await writer.addFile("_pinakes/AI-GUIDE.md", guideBuf);
+                manifestFiles.push({ path: "_pinakes/AI-GUIDE.md", size: guideBuf.length, sha256: sha256(guideBuf) });
+              }
+              if (!paths.includes("AGENTS.md")) {
+                await writer.addFile("AGENTS.md", guideBuf);
+                manifestFiles.push({ path: "AGENTS.md", size: guideBuf.length, sha256: sha256(guideBuf) });
+              }
+              done++;
+              if (onProgress) onProgress({ done, total, current: "_pinakes/AI-GUIDE.md" });
+            }
+            const manifest = {
+              format: "pinakes-bundle",
+              version: 1,
+              mode: includeBinary ? "full" : "notes",
+              includeAiGuide: !!includeAiGuide,
+              createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+              sourceVault: ((_a = vault.getName) == null ? void 0 : _a.call(vault)) || "Pinakes",
+              stats: { papers: paperCount, pdfs: pdfCount, files: manifestFiles.length },
+              files: manifestFiles
+            };
+            await writer.addFile("pinakes-manifest.json", Buffer.from(JSON.stringify(manifest, null, 2) + "\n", "utf8"));
+            const result = await writer.finish();
+            if (tmpPath && targetPath) await fs.rename(tmpPath, targetPath);
+            return {
+              outputPath: targetPath,
+              buffer: result.buffer || null,
+              size: result.size,
+              fileCount: manifestFiles.length,
+              paperCount,
+              pdfCount,
+              mode: manifest.mode,
+              includeAiGuide: manifest.includeAiGuide
+            };
+          } catch (error) {
+            await writer.abort();
+            throw new Error(`\u6253\u5305\u5BFC\u51FA\u5931\u8D25\uFF1A${error.message}`);
+          }
+        });
+      }
+      async function previewBundleImport(source) {
+        const resolved = await resolveBundleSource(source);
+        const reader = await openZipReader(resolved);
+        try {
+          let manifest = null;
+          const manifestEntry = reader.get("pinakes-manifest.json");
+          if (manifestEntry) {
+            try {
+              manifest = JSON.parse(await reader.readText(manifestEntry));
+            } catch (_) {
+              throw new Error("\u5BFC\u5165\u5305\u7684\u6E05\u5355\u6587\u4EF6\uFF08pinakes-manifest.json\uFF09\u635F\u574F\uFF0C\u65E0\u6CD5\u89E3\u6790\u3002");
+            }
+            if (manifest.format !== "pinakes-bundle") throw new Error("\u8FD9\u4E0D\u662F\u6709\u6548\u7684 Pinakes \u77E5\u8BC6\u5E93\u5305\u3002");
+          }
+          const portable = reader.entries.filter((e) => e.path !== "pinakes-manifest.json" && isPortableVaultPath(e.path, { includeBinary: true }));
+          const looksLikePinakes = !!manifest || portable.some((e) => e.path.startsWith("papers/") || e.path.startsWith("_schema/") || /^【索引】/.test(e.path));
+          if (!portable.length || !looksLikePinakes) {
+            throw new Error("\u538B\u7F29\u5305\u91CC\u6CA1\u6709\u8BC6\u522B\u5230 Pinakes \u8BBA\u6587\u5E93\u5185\u5BB9\uFF08\u7F3A\u5C11\u6E05\u5355\u3001papers/ \u6216\u7D22\u5F15\u6587\u4EF6\uFF09\u3002");
+          }
+          const manifestHash = new Map(((manifest == null ? void 0 : manifest.files) || []).map((f) => [f.path, f.sha256]));
+          const added = [];
+          const conflicts = [];
+          const identical = [];
+          let totalBytes = 0;
+          let paperCount = 0;
+          let pdfCount = 0;
+          for (const entry of portable) {
+            totalBytes += entry.uncompressedSize;
+            const isPdf = /\.pdf$/i.test(entry.path);
+            if (/^papers\/[^/]+\/【\d{4}】[^/]+\/【\d{4}】[^/]+\.md$/.test(entry.path)) paperCount++;
+            if (isPdf) pdfCount++;
+            const localBytes = await readVaultBytes(entry.path);
+            if (!localBytes) {
+              added.push({ path: entry.path, size: entry.uncompressedSize, isPdf });
+            } else {
+              const remoteSha = manifestHash.get(entry.path) || sha256(await reader.readBuffer(entry));
+              if (sha256(localBytes) === remoteSha) identical.push({ path: entry.path, size: entry.uncompressedSize, isPdf });
+              else conflicts.push({ path: entry.path, size: entry.uncompressedSize, isPdf });
+            }
+          }
+          return {
+            format: (manifest == null ? void 0 : manifest.format) || "zip",
+            mode: (manifest == null ? void 0 : manifest.mode) || (pdfCount > 0 ? "full" : "notes"),
+            createdAt: (manifest == null ? void 0 : manifest.createdAt) || "",
+            sourceVault: (manifest == null ? void 0 : manifest.sourceVault) || "",
+            includeAiGuide: !!(manifest == null ? void 0 : manifest.includeAiGuide),
+            added,
+            conflicts,
+            identical,
+            totalFiles: portable.length,
+            totalBytes,
+            paperCount,
+            pdfCount
+          };
+        } finally {
+          await reader.close();
+        }
+      }
+      async function writeImportedFile(relPath, bytes, exists) {
+        const isText = relPath.endsWith(".md") || /\.(?:yml|yaml|json|txt)$/i.test(relPath) || relPath === ".gitignore";
+        const useAdapter = relPath.startsWith("_schema/") || relPath.startsWith(".") || relPath.startsWith("_pinakes/");
+        if (useAdapter) {
+          await mkdir(dirname(relPath), true);
+          if (isText) await vault.adapter.write(relPath, bytes.toString("utf8"));
+          else await vault.adapter.writeBinary(relPath, bytes);
+          return;
+        }
+        await mkdir(dirname(relPath), false);
+        const existing = fileAt(relPath);
+        if (existing && !existing.children) {
+          if (isText) {
+            const text = bytes.toString("utf8");
+            if (typeof vault.modify === "function") await vault.modify(existing, text);
+            else await vault.process(existing, () => text);
+          } else await vault.modifyBinary(existing, bytes);
+        } else if (!exists) {
+          if (isText) await vault.create(relPath, bytes.toString("utf8"));
+          else await vault.createBinary(relPath, bytes);
+        } else {
+          await mkdir(dirname(relPath), true);
+          if (isText) await vault.adapter.write(relPath, bytes.toString("utf8"));
+          else await vault.adapter.writeBinary(relPath, bytes);
+        }
+      }
+      async function importBundle(source, { conflictPolicy = "keep-local", onProgress = null } = {}) {
+        return serial(async () => {
+          if (!["keep-local", "backup-and-replace"].includes(conflictPolicy)) {
+            throw new Error("\u4E0D\u652F\u6301\u7684\u51B2\u7A81\u5904\u7406\u7B56\u7565\u3002");
+          }
+          const resolved = await resolveBundleSource(source);
+          const preview = await previewBundleImport(resolved);
+          const reader = await openZipReader(resolved);
+          const addedSet = new Set(preview.added.map((e) => e.path));
+          const conflictSet = new Set(preview.conflicts.map((e) => e.path));
+          const toWrite = [...preview.added, ...conflictPolicy === "backup-and-replace" ? preview.conflicts : []];
+          let backupDir = "";
+          let addedCount = 0;
+          let updatedCount = 0;
+          let skippedCount = conflictPolicy === "keep-local" ? preview.conflicts.length : 0;
+          const touchedDirections = /* @__PURE__ */ new Set();
+          try {
+            if (conflictPolicy === "backup-and-replace" && preview.conflicts.length) {
+              backupDir = `${dirname(journalPath)}/backups/bundle-${randomUUID()}`;
+              await mkdir(backupDir, true);
+            }
+            const total = toWrite.length;
+            let done = 0;
+            for (const item of toWrite) {
+              const entry = reader.get(item.path);
+              if (!entry) continue;
+              const isUpdate = conflictSet.has(item.path);
+              if (isUpdate && backupDir) {
+                const oldBytes = await readVaultBytes(item.path);
+                if (oldBytes) {
+                  const targetBak = `${backupDir}/${item.path}`;
+                  await mkdir(dirname(targetBak), true);
+                  await vault.adapter.writeBinary(targetBak, oldBytes);
+                }
+              }
+              const data = await reader.readBuffer(entry);
+              await writeImportedFile(item.path, data, isUpdate);
+              if (addedSet.has(item.path)) addedCount++;
+              else updatedCount++;
+              const m = /^papers\/([^/]+)\/【\d{4}】[^/]+\/【\d{4}】[^/]+\.md$/.exec(item.path);
+              if (m) touchedDirections.add(`papers/${m[1]}`);
+              done++;
+              if (onProgress && (done === total || done % 8 === 0)) onProgress({ done, total, current: item.path });
+            }
+          } finally {
+            await reader.close();
+          }
+          let directionsRebuilt = 0;
+          for (const dir of touchedDirections) {
+            try {
+              await rebuildDirection(dir);
+              directionsRebuilt++;
+            } catch (_) {
+            }
+          }
+          return {
+            added: addedCount,
+            updated: updatedCount,
+            skipped: skippedCount,
+            identical: preview.identical.length,
+            backupDir,
+            directionsRebuilt
+          };
+        });
+      }
       async function recoverOperation(id) {
         return serial(async () => {
           const operation = (await readJournal()).find((o) => o.id === id);
@@ -812,6 +1887,19 @@ ${kind === "idea" ? "stage: \u5F85\u505A\n" : ""}---
         schema,
         snapshot,
         directions,
+        preflightAttachment,
+        confirmAttachment,
+        attachmentIngestPrompt,
+        initGit,
+        syncPreview,
+        syncDetails,
+        fetchRemote,
+        setRemote,
+        syncLibrary,
+        defaultBundlePath,
+        exportBundle,
+        previewBundleImport,
+        importBundle,
         ensurePaperStructure,
         rebuildDirection,
         reverseRelation,
@@ -873,8 +1961,8 @@ var require_paper_search = __commonJS({
   "src/paper-search.js"(exports2, module2) {
     "use strict";
     var normalize = (value) => String(value || "").normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
-    var words = (value) => normalize(value).match(/[a-z0-9\u3400-\u9fff]+/g) || [];
-    var compact = (value) => normalize(value).replace(/[^a-z0-9\u3400-\u9fff]/g, "");
+    var words = (value) => normalize(value).match(/[\p{L}\p{M}\p{N}]+/gu) || [];
+    var compact = (value) => normalize(value).replace(/[^\p{L}\p{M}\p{N}]/gu, "");
     function nearWord(query, word) {
       if (query.length < 4 || Math.abs(query.length - word.length) > 1) return false;
       if (query.length === word.length) {
@@ -908,49 +1996,98 @@ var require_paper_search = __commonJS({
       }
       return matched === query.length && last - first < query.length * 3 ? 24 - (last - first - query.length) : 0;
     }
+    var LINK = /\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|\[([^\]\n]+)\]\((<[^>]+>|[^)\n]+)\)/g;
+    var FIELDS = [
+      ["title", "\u6807\u9898", 100],
+      ["basename", "\u6587\u4EF6\u540D", 95],
+      ["tags", "\u6807\u7B7E", 85],
+      ["summary", "\u7B80\u4ECB", 60],
+      ["body", "\u6B63\u6587", 25],
+      ["link", "\u94FE\u63A5\u76EE\u6807", 25]
+    ];
+    var stripFrontmatter = (text) => String(text || "").replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n)?/, "");
     function prepareSearchEntry2(entry) {
       var _a, _b, _c;
-      const title = normalize(entry.title || ((_a = entry.fm) == null ? void 0 : _a.title) || entry.basename);
-      const tags = normalize((entry.tags || ((_b = entry.fm) == null ? void 0 : _b.tags) || []).join(" "));
-      const summary = normalize(entry.summary || ((_c = entry.fm) == null ? void 0 : _c.summary));
-      const body = normalize(entry.body || entry.content || "");
-      const basename = normalize(entry.basename);
-      return { ...entry, search: {
-        title,
-        tags,
-        summary,
-        body,
-        basename,
-        titleCompact: compact(title),
-        titleWords: words(title + " " + basename + " " + tags),
-        initials: words(title).filter((word) => /^[a-z]/.test(word) && !["with", "and", "the", "of", "for", "a", "an", "in", "to"].includes(word)).map((word) => word[0]).join("")
-      } };
+      const title = entry.title || ((_a = entry.fm) == null ? void 0 : _a.title) || entry.basename || "";
+      const tags = entry.tags || ((_b = entry.fm) == null ? void 0 : _b.tags) || [];
+      const basename = entry.basename || "";
+      const summary = entry.summary || ((_c = entry.fm) == null ? void 0 : _c.summary) || "";
+      const body = stripFrontmatter(entry.body || entry.content);
+      const links = [];
+      const visible = body.replace(/<!--[\s\S]*?-->/g, " ").replace(LINK, (_, wiki, alias, label, url) => {
+        const target = wiki || url.replace(/^<|>$/g, "");
+        links.push(target);
+        return wiki ? alias || target : label;
+      });
+      const values = { title: [title], basename: [basename], tags, summary: [summary], body: [visible], link: links };
+      const fields = Object.fromEntries(Object.entries(values).map(([key, items]) => [
+        key,
+        items.map((raw) => ({ raw, text: normalize(raw) }))
+      ]));
+      const fuzzy = ["title", "basename", "tags"].flatMap((field) => fields[field].flatMap(({ raw }) => [...String(raw).matchAll(/[\p{L}\p{M}\p{N}]+/gu)].map((match) => ({ field, word: normalize(match[0]), raw: match[0] }))));
+      const initials = words(title).filter((word) => /^[a-z]/.test(word) && !["with", "and", "the", "of", "for", "a", "an", "in", "to"].includes(word)).map((word) => word[0]).join("");
+      return { ...entry, search: { fields, fuzzy, titleCompact: compact(title), initials } };
     }
-    function scoreEntry(entry, query) {
+    function scoreEntry(entry, terms, query) {
       const data = entry.search;
-      const terms = words(query);
-      if (!terms.length) return 0;
       let score = 0;
+      const matches = [];
       for (const term of terms) {
-        let match = 0;
-        if (data.title.includes(term)) match = data.titleWords.includes(term) ? 120 : 100;
-        if (data.basename.includes(term)) match = Math.max(match, 95);
-        if (data.tags.includes(term)) match = Math.max(match, 85);
-        if (data.summary.includes(term)) match = Math.max(match, 60);
-        if (data.body.includes(term)) match = Math.max(match, 25);
-        if (!match && /^[a-z0-9]+$/.test(term)) {
-          if (data.titleWords.some((word) => nearWord(term, word))) match = 65;
-          else match = Math.max(0, subsequence(term, data.titleCompact), subsequence(term, data.initials));
+        let hit;
+        for (const [field, , weight] of FIELDS) {
+          const source = data.fields[field].find((item) => item.text.includes(term));
+          if (!source) continue;
+          const points = field === "title" && data.fuzzy.some((item) => item.field === field && item.word === term) ? 120 : weight;
+          hit = { field, mode: "exact", source, offset: source.text.indexOf(term), term, points };
+          break;
         }
-        if (!match) return 0;
-        score += match;
+        if (!hit && /^[a-z0-9]+$/.test(term)) {
+          const near = data.fuzzy.find((item) => nearWord(term, item.word));
+          if (near) hit = { field: near.field, mode: "near", source: { raw: near.raw }, points: 65 };
+          else {
+            const points = Math.max(subsequence(term, data.titleCompact), subsequence(term, data.initials));
+            if (points) hit = { field: "title", mode: "abbreviation", source: data.fields.title[0], points };
+          }
+        }
+        if (!hit) return { score: 0, matches: [] };
+        score += hit.points;
+        matches.push(hit);
       }
-      if (data.title.includes(normalize(query))) score += 70;
-      return score;
+      if (terms.length && data.fields.title[0].text.includes(query)) score += 70;
+      return { score, matches };
     }
     function searchEntries2(entries, query, limit = Infinity) {
-      if (!normalize(query)) return entries.map((entry) => ({ entry, score: 0 }));
-      return entries.map((entry) => ({ entry, score: scoreEntry(entry.search ? entry : prepareSearchEntry2(entry), query) })).filter((result) => result.score > 0).sort((a, b) => b.score - a.score || String(a.entry.title || a.entry.basename).localeCompare(String(b.entry.title || b.entry.basename)) || a.entry.path.localeCompare(b.entry.path)).slice(0, limit);
+      const normalized = normalize(query), terms = words(normalized);
+      if (!normalized) return entries.slice(0, limit).map((entry) => ({ entry, score: 0, matches: [] }));
+      return entries.map((entry) => ({ entry, ...scoreEntry(entry.search ? entry : prepareSearchEntry2(entry), terms, normalized) })).filter((result) => result.score > 0).sort((a, b) => b.score - a.score || String(a.entry.title || a.entry.basename).localeCompare(String(b.entry.title || b.entry.basename)) || a.entry.path.localeCompare(b.entry.path)).slice(0, limit);
+    }
+    function formatSearchEvidence2(matches) {
+      const labels = matches.map((hit2) => {
+        const label = FIELDS.find(([field]) => field === hit2.field)[1];
+        if (hit2.mode === "near") return `${label}\uFF1A${hit2.source.raw}\uFF08\u8FD1\u4F3C\u5339\u914D\uFF09`;
+        if (hit2.mode === "abbreviation") return `${label}\uFF08\u7F29\u5199\u5339\u914D\uFF09`;
+        if (hit2.field === "link" || hit2.field === "tags") return `${label}\uFF1A${hit2.source.raw}`;
+        return label;
+      });
+      const hit = matches.find((item) => item.field === "body" || item.field === "link") || matches.find((item) => item.field === "summary");
+      let excerpt = "";
+      if ((hit == null ? void 0 : hit.field) === "link") excerpt = `\u94FE\u63A5\u76EE\u6807\uFF1A${hit.source.raw}`;
+      else if (hit) {
+        const source = String(hit.source.raw).replace(/\s+/g, " ").trim();
+        const start = Math.max(0, hit.offset - 50);
+        let left = 0, right = source.length;
+        while (left < right) {
+          const mid = left + right >>> 1;
+          if (normalize(source.slice(0, mid)).length < start) left = mid + 1;
+          else right = mid;
+        }
+        const end = Math.max(left + 150, left + (hit.offset - start) + hit.term.length + 25);
+        excerpt = (left ? "\u2026" : "") + source.slice(left, end) + (end < source.length ? "\u2026" : "");
+      }
+      return { label: [...new Set(labels)].join("\u3001"), excerpt };
+    }
+    function searchEvidence(entry, query) {
+      return formatSearchEvidence2(scoreEntry(entry.search ? entry : prepareSearchEntry2(entry), words(query), normalize(query)).matches);
     }
     function searchExcerpt(entry, query) {
       const terms = words(query);
@@ -960,45 +2097,76 @@ var require_paper_search = __commonJS({
       const start = at > 90 ? Math.max(0, at - 40) : 0;
       return (start ? "\u2026" : "") + source.slice(start, start + 150) + (source.length > start + 150 ? "\u2026" : "");
     }
-    function createPaperSearch2({ vault, schema, parseFrontmatter: parseFrontmatter2, kindOfPath: kindOfPath2, fallbackSchema, getOmnisearch, extractOverview }) {
-      let version = 0, cache = null, building = null;
-      const invalidate = () => {
-        version++;
+    function createPaperSearch2({ vault, schema, parseFrontmatter: parseFrontmatter2, kindOfPath: kindOfPath2, fallbackSchema, getOmnisearch, extractOverview, cacheTtlMs = 5 * 60 * 1e3 }) {
+      let version = 0, cache = null, building = null, evictTimer = null;
+      const clearEvict = () => {
+        if (evictTimer) {
+          clearTimeout(evictTimer);
+          evictTimer = null;
+        }
+      };
+      const touchCache = () => {
+        clearEvict();
+        if (!cache || !cacheTtlMs || cacheTtlMs <= 0) return;
+        evictTimer = setTimeout(() => {
+          evictTimer = null;
+          cache = null;
+        }, cacheTtlMs);
+        if (typeof evictTimer.unref === "function") evictTimer.unref();
+      };
+      const clear = () => {
+        clearEvict();
         cache = null;
       };
+      const invalidate = () => {
+        version++;
+        clear();
+      };
       async function entries() {
-        if ((cache == null ? void 0 : cache.version) === version) return cache.entries;
+        if ((cache == null ? void 0 : cache.version) === version) {
+          touchCache();
+          return cache.entries;
+        }
         if ((building == null ? void 0 : building.version) === version) return building.promise;
         const stamp = version;
         const promise = (async () => {
           const sc = await schema();
           const scan = sc.scan || fallbackSchema.scan;
           const files = vault.getMarkdownFiles().filter((file) => !file.path.split("/").some((segment) => (scan.skip_dirs || []).includes(segment)) && !(scan.skip_files || []).includes(file.basename));
-          const records = await Promise.all(files.map(async (file) => {
-            let content;
-            try {
-              content = await vault.cachedRead(file);
-            } catch (error) {
-              if (!vault.getAbstractFileByPath(file.path)) return null;
-              throw error;
-            }
-            const fm = parseFrontmatter2(content);
-            if ((fm.kind || kindOfPath2(sc, file.path)) !== "paper") return null;
-            return prepareSearchEntry2({
-              file,
-              path: file.path,
-              basename: file.basename,
-              title: fm.title || file.basename,
-              tags: fm.tags || [],
-              summary: fm.summary || "",
-              reading: fm.reading || "\u672A\u8BFB",
-              year: fm.year || "",
-              overview: extractOverview ? extractOverview(content) : "",
-              body: content.replace(/^---\r?\n[\s\S]*?\r?\n---/, "")
-            });
-          }));
-          const result = records.filter(Boolean);
-          if (stamp === version) cache = { version: stamp, entries: result };
+          const result = [];
+          const BATCH = 32;
+          for (let i = 0; i < files.length; i += BATCH) {
+            const chunk = await Promise.all(files.slice(i, i + BATCH).map(async (file) => {
+              let content;
+              try {
+                content = await vault.cachedRead(file);
+              } catch (error) {
+                if (!vault.getAbstractFileByPath(file.path)) return null;
+                throw error;
+              }
+              const fm = parseFrontmatter2(content);
+              if ((fm.kind || kindOfPath2(sc, file.path)) !== "paper") return null;
+              const prepared = prepareSearchEntry2({
+                file,
+                path: file.path,
+                basename: file.basename,
+                title: fm.title || file.basename,
+                tags: fm.tags || [],
+                summary: fm.summary || "",
+                reading: fm.reading || "\u672A\u8BFB",
+                year: fm.year || "",
+                overview: extractOverview ? extractOverview(content) : "",
+                body: content.replace(/^---\r?\n[\s\S]*?\r?\n---/, "")
+              });
+              delete prepared.body;
+              return prepared;
+            }));
+            for (const rec of chunk) if (rec) result.push(rec);
+          }
+          if (stamp === version) {
+            cache = { version: stamp, entries: result };
+            touchCache();
+          }
           return result;
         })();
         building = { version: stamp, promise };
@@ -1012,7 +2180,7 @@ var require_paper_search = __commonJS({
         if (!words(query).length) return { results: [], source: "local" };
         const records = await entries();
         const local = searchEntries2(records, query);
-        const results = local.map(({ entry, score }) => ({ ...entry, score, excerpt: searchExcerpt(entry, query) }));
+        const results = local.map(({ entry, score, matches }) => ({ ...entry, score, evidence: formatSearchEvidence2(matches), excerpt: searchExcerpt(entry, query) }));
         const api = useOmnisearch && getOmnisearch && getOmnisearch();
         if (!api || typeof api.search !== "function") return { results: results.slice(0, limit), source: "local" };
         let timer;
@@ -1027,14 +2195,16 @@ var require_paper_search = __commonJS({
           const byPath = new Map(records.map((entry) => [entry.path, entry]));
           const merged = new Map(results.map((entry) => [entry.path, entry]));
           let rank = 0;
+          const seen = /* @__PURE__ */ new Set();
           for (const item of remote) {
             if (!item || typeof item.path !== "string") continue;
             if (typeof vault.getName === "function" && item.vault && item.vault !== vault.getName()) continue;
             const entry = byPath.get(item.path);
-            if (!entry || !vault.getAbstractFileByPath(item.path)) continue;
+            if (!entry || seen.has(item.path) || !vault.getAbstractFileByPath(item.path)) continue;
+            seen.add(item.path);
             const existing = merged.get(item.path);
             const score = ((existing == null ? void 0 : existing.score) || 0) + Math.max(10, 55 - rank++ * 2);
-            merged.set(item.path, { ...entry, score, excerpt: searchExcerpt(entry, query) });
+            merged.set(item.path, { ...entry, score, evidence: existing == null ? void 0 : existing.evidence, excerpt: searchExcerpt(entry, query) });
           }
           return { results: [...merged.values()].sort((a, b) => b.score - a.score || a.path.localeCompare(b.path)).slice(0, limit), source: "omnisearch" };
         } catch (error) {
@@ -1043,9 +2213,9 @@ var require_paper_search = __commonJS({
           if (timer) clearTimeout(timer);
         }
       }
-      return { invalidate, entries, suggest };
+      return { invalidate, clear, entries, suggest };
     }
-    module2.exports = { createPaperSearch: createPaperSearch2, prepareSearchEntry: prepareSearchEntry2, searchEntries: searchEntries2, searchExcerpt };
+    module2.exports = { createPaperSearch: createPaperSearch2, prepareSearchEntry: prepareSearchEntry2, searchEntries: searchEntries2, searchExcerpt, searchEvidence, formatSearchEvidence: formatSearchEvidence2 };
   }
 });
 
@@ -1053,10 +2223,11 @@ var require_paper_search = __commonJS({
 var require_activity_log = __commonJS({
   "src/activity-log.js"(exports2, module2) {
     "use strict";
-    var { randomUUID } = require("crypto");
+    var { randomUUID, createHash } = require("crypto");
+    var sha256 = (text) => createHash("sha256").update(String(text || "")).digest("hex");
     var TYPES = ["added", "status", "edited"];
     var pad = (number) => String(number).padStart(2, "0");
-    function localDay(date = /* @__PURE__ */ new Date()) {
+    function localDay2(date = /* @__PURE__ */ new Date()) {
       return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
     }
     function dayDate(day) {
@@ -1066,15 +2237,15 @@ var require_activity_log = __commonJS({
     function shiftDay2(day, offset) {
       const date = dayDate(day);
       date.setDate(date.getDate() + offset);
-      return localDay(date);
+      return localDay2(date);
     }
     var total = (day) => TYPES.reduce((sum, type) => sum + ((day == null ? void 0 : day[type]) || 0), 0);
     function activityLevel(count) {
-      return !count ? 0 : count === 1 ? 1 : count <= 3 ? 2 : count <= 6 ? 3 : 4;
+      return !count ? 0 : count <= 4 ? 1 : count <= 9 ? 2 : count <= 19 ? 3 : 4;
     }
     function mergeActivityHistory(ledger, plan) {
       var _a, _b;
-      const validDay = (day) => typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day) && localDay(dayDate(day)) === day;
+      const validDay = (day) => typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day) && localDay2(dayDate(day)) === day;
       if (plan.version !== 1 || !Array.isArray(plan.events) || plan.events.some((event) => !validDay(event.day) || !TYPES.includes(event.type) || typeof event.id !== "string" || !event.id) || (plan.remove || []).some((item) => !validDay(item.day) || !TYPES.includes(item.type) || !Array.isArray(item.ids) || item.ids.some((id) => typeof id !== "string")))
         throw new Error("\u5386\u53F2\u6D3B\u8DC3\u5EA6\u5BFC\u5165\u6587\u4EF6\u65E0\u6548\uFF0C\u539F\u8BB0\u5F55\u5DF2\u4FDD\u7559\u3002");
       const data = JSON.parse(JSON.stringify(ledger));
@@ -1099,42 +2270,41 @@ var require_activity_log = __commonJS({
       return data;
     }
     function activityCalendar2(data, now = /* @__PURE__ */ new Date()) {
-      const today = localDay(now), first = shiftDay2(today, -364);
+      const today = localDay2(now), first = shiftDay2(today, -364);
       const start = dayDate(first);
-      start.setDate(start.getDate() - (start.getDay() + 6) % 7);
+      let day = shiftDay2(first, -((start.getDay() + 6) % 7));
       const weeks = [], months = [];
       let activeDays = 0, count = 0;
       const todayData = data.days[today] || {};
-      for (let day = localDay(start), week = 0; day <= today; week++) {
-        const cells = [];
+      while (day <= today) {
+        const week = [];
         for (let row = 0; row < 7; row++, day = shiftDay2(day, 1)) {
           const inRange = day >= first && day <= today;
-          const values = data.days[day] || {};
-          const contributions = inRange ? total(values) : 0;
-          if (inRange && contributions) {
+          const values = inRange ? data.days[day] : null;
+          const contributions = total(values);
+          if (contributions) {
             activeDays++;
             count += contributions;
           }
-          const date = dayDate(day);
-          if (inRange && (date.getDate() === 1 || !months.length)) {
-            const month = date.getMonth() + 1;
-            if (!months.length || months[months.length - 1].month !== month) months.push({ week, month });
+          if (inRange && (day === first || day.endsWith("-01"))) {
+            const [year, month] = day.split("-").map(Number);
+            months.push({ year, month, column: weeks.length });
           }
-          cells.push({
+          week.push({
             day,
             inRange,
-            tracked: day >= data.startedOn || !!data.days[day],
+            tracked: day >= data.startedOn || !!values,
             count: contributions,
             level: activityLevel(contributions),
-            added: values.added || 0,
-            status: values.status || 0,
-            edited: values.edited || 0
+            added: (values == null ? void 0 : values.added) || 0,
+            status: (values == null ? void 0 : values.status) || 0,
+            edited: (values == null ? void 0 : values.edited) || 0
           });
         }
-        weeks.push(cells);
+        weeks.push(week);
       }
       let streak = 0, cursor = total(todayData) ? today : shiftDay2(today, -1);
-      while (cursor >= first && total(data.days[cursor])) {
+      while (total(data.days[cursor])) {
         streak++;
         cursor = shiftDay2(cursor, -1);
       }
@@ -1178,7 +2348,12 @@ var require_activity_log = __commonJS({
           authors: fm.authors || [],
           relations: ["extends", "uses", "competes", "contradicts"].map((key) => fm[key] || "")
         });
-        return { reading: fm.reading || "\u672A\u8BFB", importance: (_a = fm.importance) != null ? _a : null, body: comparableBody(text), metadata };
+        return {
+          reading: fm.reading || "\u672A\u8BFB",
+          importance: (_a = fm.importance) != null ? _a : null,
+          body: sha256(comparableBody(text)),
+          metadata: sha256(metadata)
+        };
       };
       const paper = (file, text) => {
         var _a;
@@ -1186,10 +2361,10 @@ var require_activity_log = __commonJS({
       };
       function validate(raw) {
         const parsed = JSON.parse(raw);
-        if (parsed.version !== 1 || typeof parsed.days !== "object" || !parsed.days || Array.isArray(parsed.days) || !/^\d{4}-\d{2}-\d{2}$/.test(parsed.startedOn || "") || localDay(dayDate(parsed.startedOn)) !== parsed.startedOn)
+        if (parsed.version !== 1 || typeof parsed.days !== "object" || !parsed.days || Array.isArray(parsed.days) || !/^\d{4}-\d{2}-\d{2}$/.test(parsed.startedOn || "") || localDay2(dayDate(parsed.startedOn)) !== parsed.startedOn)
           throw new Error("invalid activity ledger");
         for (const [day, values] of Object.entries(parsed.days)) {
-          if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || localDay(dayDate(day)) !== day || !values || TYPES.some((type) => {
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || localDay2(dayDate(day)) !== day || !values || TYPES.some((type) => {
             var _a, _b;
             return !Number.isInteger((_a = values[type]) != null ? _a : 0) || ((_b = values[type]) != null ? _b : 0) < 0;
           }) || values.ids && (!Array.isArray(values.ids) || values.ids.some((id) => typeof id !== "string"))) throw new Error("invalid activity day");
@@ -1231,7 +2406,7 @@ var require_activity_log = __commonJS({
               }
               if (!data) throw new Error("\u6D3B\u8DC3\u5EA6\u8BB0\u5F55\u65E0\u6CD5\u8BFB\u53D6\uFF0C\u539F\u6587\u4EF6\u548C\u5907\u4EFD\u5DF2\u4FDD\u7559\uFF0C\u8BF7\u68C0\u67E5 activity.json\u3002");
             }
-          } else data = { version: 1, startedOn: localDay(now()), days: {} };
+          } else data = { version: 1, startedOn: localDay2(now()), days: {} };
           if (await vault.adapter.exists(path + ".import")) {
             const next = mergeActivityHistory(data, JSON.parse(await vault.adapter.read(path + ".import")));
             if (JSON.stringify(next) !== JSON.stringify(data)) {
@@ -1239,16 +2414,20 @@ var require_activity_log = __commonJS({
               await persist();
             }
           }
-          await Promise.all(vault.getMarkdownFiles().map(async (file) => {
-            let text;
-            try {
-              text = await vault.cachedRead(file);
-            } catch (error) {
-              if (!vault.getAbstractFileByPath(file.path)) return;
-              throw error;
-            }
-            if (paper(file, text)) known.set(file.path, stateOf(text));
-          }));
+          const files = vault.getMarkdownFiles();
+          const BATCH = 32;
+          for (let i = 0; i < files.length; i += BATCH) {
+            await Promise.all(files.slice(i, i + BATCH).map(async (file) => {
+              let text;
+              try {
+                text = await vault.cachedRead(file);
+              } catch (error) {
+                if (!vault.getAbstractFileByPath(file.path)) return;
+                throw error;
+              }
+              if (paper(file, text)) known.set(file.path, stateOf(text));
+            }));
+          }
           if (!await vault.adapter.exists(path)) await persist();
         })();
         return initialized;
@@ -1260,7 +2439,7 @@ var require_activity_log = __commonJS({
           await persist();
           return false;
         }
-        const day = localDay(date), values = data.days[day] || { added: 0, status: 0, edited: 0, ids: [] };
+        const day = localDay2(date), values = data.days[day] || { added: 0, status: 0, edited: 0, ids: [] };
         values[type] = (values[type] || 0) + 1;
         if (id) {
           if (!values.ids) values.ids = [];
@@ -1391,11 +2570,12 @@ var require_activity_log = __commonJS({
           for (const entry of pending) await observe(entry.file, entry.created, entry.date);
           stopped = true;
           await queue;
+          known.clear();
         })();
       }
       return { init, record, observe, schedule, guard, sync, rename, remove, snapshot, flush, dispose };
     }
-    module2.exports = { createActivityLog: createActivityLog2, activityCalendar: activityCalendar2, activityLevel, localDay, shiftDay: shiftDay2, total, mergeActivityHistory };
+    module2.exports = { createActivityLog: createActivityLog2, activityCalendar: activityCalendar2, activityLevel, localDay: localDay2, shiftDay: shiftDay2, total, mergeActivityHistory };
   }
 });
 
@@ -1469,9 +2649,10 @@ try {
   adapters = null;
 }
 var { createLibraryService } = require_library_service();
+var { formatBytes } = require_library_bundle();
 var { createReadingSession } = require_reading_session();
-var { createPaperSearch, prepareSearchEntry, searchEntries } = require_paper_search();
-var { createActivityLog, activityCalendar, shiftDay } = require_activity_log();
+var { createPaperSearch, prepareSearchEntry, searchEntries, formatSearchEvidence } = require_paper_search();
+var { createActivityLog, activityCalendar, shiftDay, localDay } = require_activity_log();
 var homeArtwork = null;
 try {
   const cover = require_pinakes_cover();
@@ -2825,8 +4006,19 @@ function computeSubGraph(index, rootPath, opts = {}) {
 var VIEW_TYPE = "pinakes-explorer-view";
 var HOME_VIEW_TYPE = "pinakes-home-view";
 var LIBRARY_VIEW_TYPE = "pinakes-library-view";
+var PINAKES_ICON_ID = "pinakes-logo";
+var PINAKES_ICON_SVG = [
+  '<path d="M50 26C41 19 24 18 12 22V77C24 73 41 74 50 81" fill="none" stroke="currentColor" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>',
+  '<path d="M50 26C59 19 76 18 88 22V77C76 73 59 74 50 81" fill="none" stroke="currentColor" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>',
+  '<path d="M50 26V34M50 73V81" fill="none" stroke="currentColor" stroke-width="6.5" stroke-linecap="round"/>',
+  '<path d="M35 52C46 47 54 46 64 42.5" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round"/>',
+  '<path d="M36 55.5C47 58.5 55 60.5 63.5 62" fill="none" stroke="currentColor" stroke-width="5.5" stroke-linecap="round"/>',
+  '<circle cx="30" cy="54" r="6.5" fill="currentColor"/>',
+  '<circle cx="69" cy="41" r="6.5" fill="currentColor"/>',
+  '<circle cx="68" cy="63" r="4.8" fill="currentColor"/>'
+].join("");
 function createPlugin(obsidian2) {
-  const { ItemView, Plugin, PluginSettingTab, Setting, Notice, TFile, TFolder, SuggestModal, Modal, Component, MarkdownRenderer, setIcon, debounce, requestUrl } = obsidian2;
+  const { ItemView, Plugin, PluginSettingTab, Setting, Notice, TFile, TFolder, SuggestModal, Modal, Component, MarkdownRenderer, setIcon, addIcon, debounce, requestUrl } = obsidian2;
   const DEFAULT_SETTINGS = {
     rootNote: "\u3010\u7D22\u5F15\u3011\u7814\u7A76\u603B\u89C8.md",
     // 只存用户自己加的阅读状态(内置的未读/在读/精读不落盘,改了默认值能跟着走)
@@ -2841,7 +4033,8 @@ function createPlugin(obsidian2) {
     // 详情卡被拖出来的尺寸(右下角手柄)与位置(顶部拖动条);null = 用默认
     cardSize: null,
     cardPos: null,
-    readingHistory: []
+    readingHistory: [],
+    homeToolOrder: []
   };
   function libraryService(plugin) {
     if (!plugin.library) plugin.library = createLibraryService({
@@ -2971,8 +4164,10 @@ function createPlugin(obsidian2) {
       root.empty();
       root.addClass("pnx");
       const top = root.createDiv({ cls: "pnx-top" });
-      top.createDiv({ cls: "pnx-brand" }).setText("Pinakes");
-      mkBtn(top, "house", "\u8FD4\u56DE\u9996\u9875", () => this.plugin.activateHome());
+      const brandEl = top.createDiv({ cls: "pnx-brand" });
+      setIcon(brandEl.createSpan({ cls: "pnx-logo-mark", attr: { "aria-hidden": "true" } }), PINAKES_ICON_ID);
+      brandEl.createSpan().setText("Pinakes");
+      mkBtn(top, PINAKES_ICON_ID, "\u8FD4\u56DE\u9996\u9875", () => this.plugin.activateHome());
       this.crumbsEl = top.createDiv({ cls: "pnx-crumbs" });
       const actions = top.createDiv({ cls: "pnx-actions" });
       this.btnEdit = mkBtn(actions, "pencil", "\u7F16\u8F91\u6A21\u5F0F:\u70B9\u4E24\u4E2A\u8282\u70B9\u8FDE\u7EBF,\u70B9\u8FB9\u6539/\u5220", () => {
@@ -3064,7 +4259,20 @@ function createPlugin(obsidian2) {
     }
     async onClose() {
       cancelAnimationFrame(this.rafId);
-      if (this.ro) this.ro.disconnect();
+      if (this.ro) {
+        this.ro.disconnect();
+        this.ro = null;
+      }
+      if (this.canvas) {
+        this.canvas.width = 0;
+        this.canvas.height = 0;
+      }
+      this.bgGrad = null;
+      this.simNodes = [];
+      this.simEdges = [];
+      this.simById.clear();
+      this.posCache.clear();
+      this.index = null;
       this.contentEl.empty();
     }
     /* ---------- 数据 ---------- */
@@ -4956,7 +6164,7 @@ ${node.basename}` : node.basename;
       }
       if (!opts.extra) {
         const hint = menu.createDiv({ cls: "pnx-menu-hint" });
-        hint.setText("\u65B0\u589E\u7C7B\u578B:\u6539 tools/relation_vocabulary.yml \u540E\u8DD1 sync-relations");
+        hint.setText("\u5173\u7CFB\u7C7B\u578B\u5B9A\u4E49\u5728 tools/relation_vocabulary.yml \u4E0E _schema/fields.yml");
       }
       const sr = this.stageEl.getBoundingClientRect();
       menu.style.left = "0px";
@@ -5247,7 +6455,7 @@ ${node.basename}` : node.basename;
                 });
               }
               const hint = m2.createDiv({ cls: "pnx-menu-hint" });
-              hint.setText("\u65B0\u589E\u7C7B\u578B:\u6539 tools/relation_vocabulary.yml \u540E\u8DD1 sync-relations");
+              hint.setText("\u5173\u7CFB\u7C7B\u578B\u5B9A\u4E49\u5728 tools/relation_vocabulary.yml \u4E0E _schema/fields.yml");
               const sr = this.stageEl.getBoundingClientRect();
               const mw2 = m2.offsetWidth, mh2 = m2.offsetHeight;
               const x2 = point && Number.isFinite(point.x) ? point.x - sr.left + 12 : (sr.width - mw2) / 2;
@@ -5865,7 +7073,7 @@ ${node.basename}` : node.basename;
       return "Pinakes \u9996\u9875";
     }
     getIcon() {
-      return "house";
+      return PINAKES_ICON_ID;
     }
     async onOpen() {
       this.closed = false;
@@ -5875,12 +7083,14 @@ ${node.basename}` : node.basename;
       this.page = this.contentEl.createDiv({ cls: "pnx-home-page" });
       const header = this.page.createEl("header", { cls: "pnx-home-header" });
       const intro = header.createDiv({ cls: "pnx-home-intro" });
-      intro.createDiv({ cls: "pnx-home-brand" }).setText("Pinakes");
+      const brandLine = intro.createDiv({ cls: "pnx-home-brandline" });
+      const brand = brandLine.createDiv({ cls: "pnx-home-brand" });
+      setIcon(brand.createSpan({ cls: "pnx-logo-mark pnx-logo-mark-lg", attr: { "aria-hidden": "true" } }), PINAKES_ICON_ID);
+      brand.createSpan().setText("Pinakes");
+      brandLine.createDiv({ cls: "pnx-home-motto" }).setText("\u4EBA\u8BFB\u5F97\u61C2\uFF0CAI \u63A5\u5F97\u4E0A\u3002");
       const title = intro.createEl("h1");
-      title.createSpan().setText("\u8BA9\u601D\u60F3\uFF0C");
-      title.createSpan().setText("\u5728\u4F60\u4E0E AI \u4E4B\u95F4\u751F\u957F\u3002");
+      title.createSpan().setText("\u8BA9\u601D\u60F3\uFF0C\u5728\u4F60\u4E0E AI \u4E4B\u95F4\u751F\u957F\u3002");
       intro.createEl("p").setText("\u4E00\u8D77\u8BFB\u8BBA\u6587\u3001\u5199\u7B14\u8BB0\uFF0C\u8BA9\u6BCF\u6B21\u601D\u8003\u90FD\u6709\u8FF9\u53EF\u5FAA\u3002");
-      intro.createDiv({ cls: "pnx-home-motto" }).setText("\u4EBA\u8BFB\u5F97\u61C2\uFF0CAI \u63A5\u5F97\u4E0A\u3002");
       if (homeArtwork) header.createEl("img", { cls: "pnx-home-art", attr: {
         src: homeArtwork,
         alt: "\u4EBA\u4E0E AI \u5728\u540C\u4E00\u9875\u4E0A\u5171\u540C\u601D\u8003\uFF0C\u7B14\u8BB0\u8FDE\u63A5\u5F7C\u6B64\u7684\u53D1\u73B0",
@@ -5890,11 +7100,17 @@ ${node.basename}` : node.basename;
       } });
       const library = this.page.createDiv({ cls: "pnx-home-library" });
       this.stats = library.createDiv({ cls: "pnx-home-stats" });
-      const refresh = library.createEl("button", { cls: "pnx-home-refresh", attr: { "aria-label": "\u5237\u65B0\u9996\u9875\u63A8\u8350" } });
+      const libActions = library.createDiv({ cls: "pnx-home-library-actions" });
+      const quickSync = libActions.createEl("button", { cls: "pnx-home-sync-btn", attr: { type: "button", "aria-label": "\u6253\u5F00\u540C\u6B65\u4E0E\u6253\u5305", title: "\u540C\u6B65\u4E0E\u6253\u5305\uFF08\u5BFC\u51FA .pinakes.zip \u6216 Git \u540C\u6B65\uFF09" } });
+      setIcon(quickSync.createSpan({ cls: "pnx-home-sync-icon", attr: { "aria-hidden": "true" } }), "package");
+      quickSync.createSpan().setText("\u540C\u6B65\u4E0E\u6253\u5305");
+      quickSync.addEventListener("click", () => this.perform(() => this.plugin.openLibraryAttachment()));
+      const refresh = libActions.createEl("button", { cls: "pnx-home-refresh", attr: { type: "button", "aria-label": "\u5237\u65B0\u9996\u9875", title: "\u5237\u65B0\u9996\u9875" } });
       setIcon(refresh, "refresh-cw");
-      refresh.addEventListener("click", () => this.refresh());
+      refresh.addEventListener("click", () => this.perform(() => this.refreshHome()));
       const search = this.page.createEl("form", { cls: "pnx-home-search" });
       this.searchWrap = search.createDiv({ cls: "pnx-home-search-field" });
+      setIcon(this.searchWrap.createSpan({ cls: "pnx-search-icon", attr: { "aria-hidden": "true" } }), "search");
       const searchId = "pnx-search-" + Math.random().toString(36).slice(2);
       this.search = this.searchWrap.createEl("input", { type: "search", placeholder: "\u641C\u7D22\u8BBA\u6587\u3001\u6807\u7B7E\u6216\u7B14\u8BB0\u5185\u5BB9", attr: {
         "aria-label": "\u641C\u7D22\u8BBA\u6587\u5E93",
@@ -5957,28 +7173,93 @@ ${node.basename}` : node.basename;
         return this.perform(() => this.plugin.activateLibrary("papers", { q: this.search.value.trim() }));
       });
       this.continueEl = this.page.createDiv({ cls: "pnx-home-continue" });
-      this.featured = this.page.createDiv({ cls: "pnx-home-featured", attr: { "aria-live": "polite" } });
+      const bento = this.page.createDiv({ cls: "pnx-home-bento" });
+      const primaryCol = bento.createDiv({ cls: "pnx-home-primary" });
+      const secondaryCol = bento.createDiv({ cls: "pnx-home-secondary" });
+      this.featured = primaryCol.createDiv({ cls: "pnx-home-featured", attr: { "aria-live": "polite" } });
       this.featured.createEl("p").setText("\u6B63\u5728\u6311\u4E00\u7BC7\u8BBA\u6587\u2026");
-      const grid = this.page.createDiv({ cls: "pnx-home-grid" });
-      const feature = (icon, title2, desc, action) => {
-        const button = grid.createEl("button", { cls: "pnx-home-tool" });
-        setIcon(button.createSpan({ cls: "pnx-home-tool-icon" }), icon);
-        const body = button.createDiv({ cls: "pnx-home-tool-body" });
-        body.createEl("b").setText(title2);
-        body.createSpan().setText(desc);
-        setIcon(button.createSpan({ cls: "pnx-home-tool-arrow" }), "arrow-up-right");
-        button.addEventListener("click", () => this.perform(action));
+      const grid = this.toolGrid = secondaryCol.createDiv({ cls: "pnx-home-grid" });
+      const toolDefs = [
+        { id: "graph", icon: "network", title: "\u5173\u7CFB\u56FE\u8C31", desc: "\u6CBF\u7740\u8BBA\u6587\u8054\u7CFB\uFF0C\u63A2\u7D22\u7814\u7A76\u8109\u7EDC", action: () => this.plugin.activateView() },
+        { id: "add", icon: "file-plus", title: "\u6DFB\u52A0\u8BBA\u6587", desc: "\u6536\u5F55 PDF \u6216\u7B14\u8BB0\uFF0C\u5F00\u59CB\u8BB0\u5F55", action: () => this.libraryAction((library2) => library2.openAddPaper({ allowNoPdf: true })) },
+        { id: "queue", icon: "list-todo", title: "\u9605\u8BFB\u961F\u5217", desc: "\u5B89\u6392\u5F85\u8BFB\u8BBA\u6587\uFF0C\u8DDF\u8E2A\u9605\u8BFB\u8FDB\u5EA6", action: () => this.plugin.activateLibrary("queue") },
+        { id: "topic", icon: "book-open", title: "\u4E13\u9898\u7814\u7A76", desc: "\u56F4\u7ED5\u4E00\u4E2A\u95EE\u9898\uFF0C\u6574\u7406\u591A\u7BC7\u53D1\u73B0", action: () => this.plugin.activateLibrary("topic") },
+        { id: "idea", icon: "lightbulb", title: "\u7814\u7A76\u60F3\u6CD5", desc: "\u8BB0\u5F55\u7075\u611F\u8349\u7A3F\uFF0C\u6C89\u6DC0\u7814\u7A76\u65B9\u6848", action: () => this.plugin.activateLibrary("idea") },
+        { id: "papers", icon: "layout-list", title: "\u8BBA\u6587\u5E93", desc: "\u6D4F\u89C8\u5168\u90E8\u8BBA\u6587\uFF0C\u56DE\u770B\u5DF2\u6709\u7B14\u8BB0", action: () => this.plugin.activateLibrary("papers") }
+      ];
+      const byId = new Map(toolDefs.map((item) => [item.id, item]));
+      const orderedIds = () => {
+        const saved = Array.isArray(this.plugin.settings.homeToolOrder) ? this.plugin.settings.homeToolOrder : [];
+        const list = saved.filter((id, idx) => byId.has(id) && saved.indexOf(id) === idx);
+        for (const item of toolDefs) if (!list.includes(item.id)) list.push(item.id);
+        return list;
       };
-      feature("network", "\u5173\u7CFB\u56FE\u8C31", "\u6CBF\u7740\u8BBA\u6587\u4E4B\u95F4\u7684\u8054\u7CFB\uFF0C\u63A2\u7D22\u7814\u7A76\u65B9\u5411", () => this.plugin.activateView());
-      feature("file-plus", "\u6DFB\u52A0\u8BBA\u6587", "\u6536\u5F55\u4E00\u7BC7\u8BBA\u6587\uFF0C\u5F00\u59CB\u9605\u8BFB\u548C\u8BB0\u5F55", () => this.libraryAction((library2) => library2.openAddPaper({ allowNoPdf: true })));
-      feature("list-todo", "\u9605\u8BFB\u961F\u5217", "\u627E\u5230\u63A5\u4E0B\u6765\u60F3\u8BFB\u7684\u8BBA\u6587\uFF0C\u67E5\u770B\u9605\u8BFB\u8FDB\u5EA6", () => this.plugin.activateLibrary("queue"));
-      feature("book-open", "\u4E13\u9898\u7814\u7A76", "\u56F4\u7ED5\u4E00\u4E2A\u95EE\u9898\uFF0C\u6574\u7406\u591A\u7BC7\u8BBA\u6587\u7684\u53D1\u73B0", () => this.plugin.activateLibrary("topic"));
-      feature("lightbulb", "\u7814\u7A76\u60F3\u6CD5", "\u7559\u4E0B\u65B0\u7684\u60F3\u6CD5\uFF0C\u9010\u6B65\u5F62\u6210\u7814\u7A76\u65B9\u6848", () => this.plugin.activateLibrary("idea"));
-      feature("layout-list", "\u8BBA\u6587\u5E93", "\u6D4F\u89C8\u5DF2\u6536\u5F55\u7684\u8BBA\u6587\uFF0C\u56DE\u770B\u5DF2\u6709\u7B14\u8BB0", () => this.plugin.activateLibrary("papers"));
+      let draggingId = null;
+      const clearDragMarks = () => {
+        for (const node of grid.querySelectorAll("button")) {
+          node.removeClass("is-dragging");
+          node.removeClass("is-drop-target");
+        }
+      };
+      const renderToolGrid = () => {
+        grid.empty();
+        for (const id of orderedIds()) {
+          const item = byId.get(id);
+          const button = grid.createEl("button", { cls: "pnx-home-tool", attr: { type: "button", draggable: "true", "data-tool-id": item.id, title: `${item.title}\uFF08\u53EF\u62D6\u62FD\u8C03\u6574\u987A\u5E8F\uFF09` } });
+          const head = button.createDiv({ cls: "pnx-home-tool-head" });
+          setIcon(head.createSpan({ cls: "pnx-home-tool-icon", attr: { "aria-hidden": "true" } }), item.icon);
+          head.createEl("b").setText(item.title);
+          setIcon(head.createSpan({ cls: "pnx-home-tool-arrow", attr: { "aria-hidden": "true" } }), "arrow-up-right");
+          button.createSpan({ cls: "pnx-home-tool-desc" }).setText(item.desc);
+          button.addEventListener("click", () => this.perform(item.action));
+          button.addEventListener("dragstart", (event) => {
+            draggingId = item.id;
+            button.addClass("is-dragging");
+            if (event.dataTransfer) {
+              event.dataTransfer.effectAllowed = "move";
+              event.dataTransfer.setData("text/plain", item.id);
+            }
+          });
+          button.addEventListener("dragover", (event) => {
+            if (!draggingId || draggingId === item.id) return;
+            event.preventDefault();
+            if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+            button.addClass("is-drop-target");
+          });
+          button.addEventListener("dragleave", () => button.removeClass("is-drop-target"));
+          button.addEventListener("drop", async (event) => {
+            var _a, _b;
+            event.preventDefault();
+            const sourceId = draggingId || ((_b = (_a = event.dataTransfer) == null ? void 0 : _a.getData) == null ? void 0 : _b.call(_a, "text/plain"));
+            draggingId = null;
+            clearDragMarks();
+            if (!sourceId || sourceId === item.id || !byId.has(sourceId)) return;
+            const order = orderedIds();
+            const from = order.indexOf(sourceId);
+            const to = order.indexOf(item.id);
+            if (from < 0 || to < 0) return;
+            order.splice(from, 1);
+            order.splice(to, 0, sourceId);
+            this.plugin.settings.homeToolOrder = order;
+            renderToolGrid();
+            try {
+              await this.plugin.saveData(this.plugin.settings);
+            } catch (error) {
+              new Notice("\u5361\u7247\u987A\u5E8F\u6682\u672A\u4FDD\u5B58\uFF1A" + error.message);
+            }
+          });
+          button.addEventListener("dragend", () => {
+            draggingId = null;
+            clearDragMarks();
+          });
+        }
+      };
+      renderToolGrid();
       this.activityEl = this.page.createEl("section", { cls: "pnx-activity", attr: { "aria-label": "\u7814\u7A76\u6D3B\u8DC3\u5EA6" } });
       this.activityVersion = 0;
       const tools = this.page.createDiv({ cls: "pnx-home-utilities" });
       for (const [label, action] of [
+        ["\u540C\u6B65\u4E0E\u6253\u5305", () => this.plugin.openLibraryAttachment()],
         ["\u68C0\u67E5\u8D44\u6E90", () => this.libraryAction((library2) => library2.showUnreachable())],
         ["\u4F7F\u7528\u8BF4\u660E", () => this.plugin.showWelcome()]
       ]) {
@@ -5989,8 +7270,19 @@ ${node.basename}` : node.basename;
       this.message = this.page.createDiv({ cls: "pnx-home-message", attr: { role: "status" } });
       this.recovery = this.page.createDiv({ cls: "pnx-home-recovery" });
       this.registerEvent(this.app.workspace.on("active-leaf-change", (leaf) => {
-        if (leaf && leaf.view === this && !this.suppressFocusRefresh) this.refresh();
+        if (leaf && leaf.view === this) {
+          this.checkActivityDate();
+          if (!this.suppressFocusRefresh) this.refresh();
+        }
       }));
+      this.registerInterval(globalThis.setInterval(() => this.checkActivityDate(), 3e4));
+      const doc = this.contentEl.ownerDocument;
+      if (typeof this.registerDomEvent === "function") {
+        this.registerDomEvent(doc, "visibilitychange", () => {
+          if (!doc.hidden) this.checkActivityDate();
+        });
+        this.registerDomEvent(doc.defaultView, "focus", () => this.checkActivityDate());
+      }
       await this.refresh();
       await this.refreshActivity();
     }
@@ -6002,38 +7294,54 @@ ${node.basename}` : node.basename;
         new Notice("Pinakes:" + error.message);
       }
     }
-    async refreshActivity() {
+    async refreshHome() {
+      var _a;
+      try {
+        await activityLog(this.plugin).flush();
+      } catch (error) {
+        this.plugin.reportActivityError(error);
+      }
+      paperSearch(this.plugin).invalidate();
+      await Promise.all([this.refresh(), this.refreshActivity()]);
+      if (!this.closed && ((_a = this.search) == null ? void 0 : _a.getAttribute("aria-expanded")) === "true") await this.refreshSuggestions();
+    }
+    checkActivityDate(now = /* @__PURE__ */ new Date()) {
+      if (!this.closed && this.activityDay !== localDay(now)) return this.refreshActivity(now);
+    }
+    async refreshActivity(now = /* @__PURE__ */ new Date()) {
       const version = ++this.activityVersion;
       if (this.closed || !this.activityEl) return;
       try {
         const data = await activityLog(this.plugin).snapshot();
         if (this.closed || version !== this.activityVersion) return;
-        const calendar = activityCalendar(data);
+        const calendar = activityCalendar(data, now);
+        this.activityDay = calendar.today;
         this.activityEl.empty();
         const header = this.activityEl.createDiv({ cls: "pnx-activity-header" });
         header.createEl("h2").setText("\u7814\u7A76\u8DB3\u8FF9");
         const summary = header.createSpan({ cls: "pnx-activity-summary" });
         summary.setText(`\u8FD1\u4E00\u5E74 ${calendar.total} \u6B21\u8BB0\u5F55 \xB7 ${calendar.activeDays} \u5929\u6D3B\u8DC3`);
         const subline = this.activityEl.createDiv({ cls: "pnx-activity-subline" });
-        subline.createSpan().setText("\u6DFB\u52A0\u8BBA\u6587\u3001\u4FEE\u6539\u72B6\u6001\u3001\u7F16\u8F91\u7B14\u8BB0\uFF0C\u7559\u4E0B\u6BCF\u5929\u7684\u79EF\u7D2F\u3002");
         subline.createSpan().setText(`\u4ECA\u5929 ${calendar.todayCount} \u6B21 \xB7 \u8FDE\u7EED ${calendar.streak} \u5929`);
         const scroll = this.activityEl.createDiv({ cls: "pnx-activity-scroll" });
-        const chart = scroll.createDiv({ cls: "pnx-activity-chart" });
-        const monthLabels = chart.createDiv({ cls: "pnx-activity-months", attr: { "aria-hidden": "true" } });
-        monthLabels.style.gridTemplateColumns = `repeat(${calendar.weeks.length}, 12px)`;
-        for (const month of calendar.months) {
-          const label = monthLabels.createSpan();
-          label.setText(month.month + "\u6708");
-          label.style.gridColumn = String(month.week + 1);
-        }
-        const rows = chart.createDiv({ cls: "pnx-activity-rows" });
-        const weekdays = rows.createDiv({ cls: "pnx-activity-weekdays", attr: { "aria-hidden": "true" } });
+        const chart = scroll.createDiv({ cls: "pnx-activity-chart", attr: { role: "group", "aria-label": "\u6700\u8FD1\u4E00\u5E74\u6BCF\u5929\u7684\u6D3B\u8DC3\u8BB0\u5F55" } });
+        chart.style.setProperty("--pnx-activity-columns", String(calendar.weeks.length));
+        const weekdays = chart.createDiv({ cls: "pnx-activity-weekdays", attr: { "aria-hidden": "true" } });
         for (const text of ["\u4E00", "", "\u4E09", "", "\u4E94", "", "\u65E5"]) weekdays.createSpan().setText(text);
-        const grid = rows.createDiv({ cls: "pnx-activity-grid", attr: { role: "group", "aria-label": "\u6700\u8FD1\u4E00\u5E74\u6BCF\u5929\u7684\u6D3B\u8DC3\u8BB0\u5F55" } });
         const buttons = /* @__PURE__ */ new Map();
         const textFor = (cell) => !cell.tracked ? `${cell.day}\uFF1A\u5C1A\u65E0\u7EDF\u8BA1\uFF0C\u4ECE ${calendar.startedOn} \u5F00\u59CB\u8BB0\u5F55\u3002` : `${cell.day}\uFF1A${cell.count} \u6B21\u8BB0\u5F55\uFF08\u6DFB\u52A0\u8BBA\u6587 ${cell.added}\uFF0C\u4FEE\u6539\u72B6\u6001 ${cell.status}\uFF0C\u7F16\u8F91\u7B14\u8BB0 ${cell.edited}\uFF09`;
-        for (const week of calendar.weeks) {
-          const column = grid.createDiv({ cls: "pnx-activity-week" });
+        for (const [index, month] of calendar.months.entries()) {
+          const next = calendar.months[index + 1];
+          if (index === 0 && next && next.column - month.column < 3) continue;
+          const label = chart.createSpan({ cls: "pnx-activity-month", attr: { "aria-hidden": "true", title: `${month.year}\u5E74${month.month}\u6708` } });
+          label.setText(month.month + "\u6708");
+          const nearEnd = calendar.weeks.length - month.column < 3;
+          label.style.gridColumn = nearEnd ? `${month.column + 2} / -1` : String(month.column + 2);
+          if (nearEnd) label.style.justifySelf = "end";
+        }
+        for (const [index, week] of calendar.weeks.entries()) {
+          const column = chart.createDiv({ cls: "pnx-activity-week" });
+          column.style.gridColumn = String(index + 2);
           for (const cell of week) {
             if (!cell.inRange) {
               column.createSpan({ cls: "pnx-activity-day is-outside", attr: { "aria-hidden": "true" } });
@@ -6110,7 +7418,7 @@ ${node.basename}` : node.basename;
       }
     }
     renderSuggestions(response, query) {
-      var _a;
+      var _a, _b;
       const selectedPath = (_a = this.searchResults[this.searchActive]) == null ? void 0 : _a.path;
       this.searchResults = response.results;
       this.searchActive = selectedPath ? this.searchResults.findIndex((entry) => entry.path === selectedPath) : -1;
@@ -6128,7 +7436,7 @@ ${node.basename}` : node.basename;
           tabindex: "-1"
         } });
         row.createEl("b").setText(entry.title);
-        const infoLine = [entry.year, entry.reading, ...entry.tags.slice(0, 3)].filter(Boolean).join(" \xB7 ");
+        const infoLine = [entry.year, entry.reading, ...entry.tags.slice(0, 3), ((_b = entry.evidence) == null ? void 0 : _b.label) ? "\u547D\u4E2D" + entry.evidence.label : ""].filter(Boolean).join(" \xB7 ");
         row.createSpan({ cls: "pnx-search-option-meta" }).setText(infoLine);
         if (entry.excerpt) row.createSpan({ cls: "pnx-search-option-excerpt" }).setText(entry.excerpt);
         row.addEventListener("pointerdown", (event) => event.preventDefault());
@@ -6228,6 +7536,7 @@ ${node.basename}` : node.basename;
           if (this.closed || version !== this.refreshVersion) return;
           const title2 = parseFrontmatter(text2).title || nextRead.file.basename;
           const button = this.continueEl.createEl("button", { cls: "pnx-home-continue-button" });
+          setIcon(button.createSpan({ cls: "pnx-home-continue-icon", attr: { "aria-hidden": "true" } }), "book-open");
           button.createSpan({ cls: "pnx-home-continue-label" }).setText("\u7EE7\u7EED\u9605\u8BFB");
           button.createEl("b").setText(title2);
           button.createSpan({ cls: "pnx-home-continue-hint" }).setText(recent ? "\u56DE\u5230\u4E0A\u6B21\u8BFB\u5230\u7684\u4F4D\u7F6E \u2192" : "\u7EE7\u7EED\u8BFB\u4E00\u7BC7\u5728\u8BFB\u8BBA\u6587 \u2192");
@@ -6295,6 +7604,7 @@ ${node.basename}` : node.basename;
     onClose() {
       this.closed = true;
       this.closeSuggestions();
+      this.searchResults = [];
       ++this.refreshVersion;
       this.clearPreview();
       this.contentEl.empty();
@@ -6334,7 +7644,7 @@ ${node.basename}` : node.basename;
       root.addClass("pnx");
       root.addClass("pnx-library");
       const top = root.createDiv({ cls: "pnx-top" });
-      mkBtn(top, "house", "\u8FD4\u56DE\u9996\u9875", () => this.plugin.activateHome());
+      mkBtn(top, PINAKES_ICON_ID, "\u8FD4\u56DE\u9996\u9875", () => this.plugin.activateHome());
       this.heading = top.createEl("h2");
       this.add = top.createEl("button", { cls: "mod-cta" });
       this.add.addEventListener("click", () => this.run(async () => {
@@ -6354,8 +7664,7 @@ ${node.basename}` : node.basename;
       this.result = root.createDiv({ cls: "pnx-library-result", attr: { role: "status", "aria-live": "polite" } });
       this.batchBar = root.createDiv({ cls: "pnx-library-batch" });
       this.selectionLabel = this.batchBar.createSpan();
-      const selectVisible = this.batchBar.createEl("button");
-      selectVisible.setText("\u9009\u62E9\u672C\u9875\u7ED3\u679C");
+      const selectVisible = this.selectResults = this.batchBar.createEl("button");
       selectVisible.addEventListener("click", () => {
         for (const entry of this.visibleEntries || []) if (entry.kind === "paper") this.selectedPapers.add(entry.path);
         this.renderResults();
@@ -6364,6 +7673,13 @@ ${node.basename}` : node.basename;
       clear.setText("\u53D6\u6D88\u9009\u62E9");
       clear.addEventListener("click", () => {
         this.selectedPapers.clear();
+        this.renderResults();
+      });
+      this.keepVisible = this.batchBar.createEl("button");
+      this.keepVisible.setText("\u53EA\u4FDD\u7559\u5F53\u524D\u7ED3\u679C");
+      this.keepVisible.addEventListener("click", () => {
+        const visible = new Set((this.visibleEntries || []).map((entry) => entry.path));
+        for (const path of this.selectedPapers) if (!visible.has(path)) this.selectedPapers.delete(path);
         this.renderResults();
       });
       this.archive = this.batchBar.createEl("button");
@@ -6449,20 +7765,32 @@ ${node.basename}` : node.basename;
         this.renderResults();
       });
     }
+    updateSelection() {
+      const visible = new Set((this.visibleEntries || []).filter((entry) => entry.kind === "paper").map((entry) => entry.path));
+      const hidden = [...this.selectedPapers].filter((path) => !visible.has(path)).length;
+      this.selectionLabel.setText(`\u5DF2\u9009 ${this.selectedPapers.size} \u7BC7` + (hidden ? `\uFF0C\u5176\u4E2D ${hidden} \u7BC7\u4E0D\u5728\u5F53\u524D\u7ED3\u679C\u4E2D` : ""));
+      this.batchBar.toggleClass("is-active", this.selectedPapers.size > 0);
+      this.selectResults.setText(`\u9009\u62E9\u5168\u90E8 ${visible.size} \u6761\u7ED3\u679C`);
+      this.selectResults.disabled = !visible.size;
+      this.keepVisible.toggle(hidden > 0);
+      this.archive.disabled = !this.selectedPapers.size;
+    }
     renderResults() {
       if (!this.entries) return;
       const f = this.filters;
       const q = f.q.trim().toLowerCase();
       const ranked = searchEntries(this.entries, q);
-      const scores = new Map(ranked.map(({ entry, score }) => [entry.path, score]));
+      const matches = new Map(ranked.map((result) => [result.entry.path, result]));
       const entries = this.entries.filter((r) => {
         const reading = r.fm.reading || READING_UNREAD;
-        return (!q || scores.has(r.path)) && (!f.reading || (f.reading === "active" ? [READING_UNREAD, "\u5728\u8BFB"].includes(reading) : reading === f.reading)) && (!f.year || String(r.fm.year) === f.year) && (!f.direction || r.direction === f.direction) && (!f.importance || (f.importance === "none" ? r.fm.importance == null : String(r.fm.importance) === f.importance)) && (!f.tag || (r.fm.tags || []).includes(f.tag));
-      }).sort((a, b) => (q ? (scores.get(b.path) || 0) - (scores.get(a.path) || 0) : 0) || (f.sort === "title" ? a.title.localeCompare(b.title) : (f.sort === "importance" ? (b.fm.importance || 0) - (a.fm.importance || 0) : Number(b.fm.year || 0) - Number(a.fm.year || 0)) || a.title.localeCompare(b.title)));
+        return (!q || matches.has(r.path)) && (!f.reading || (f.reading === "active" ? [READING_UNREAD, "\u5728\u8BFB"].includes(reading) : reading === f.reading)) && (!f.year || String(r.fm.year) === f.year) && (!f.direction || r.direction === f.direction) && (!f.importance || (f.importance === "none" ? r.fm.importance == null : String(r.fm.importance) === f.importance)) && (!f.tag || (r.fm.tags || []).includes(f.tag));
+      }).sort((a, b) => {
+        var _a, _b;
+        return (q ? (((_a = matches.get(b.path)) == null ? void 0 : _a.score) || 0) - (((_b = matches.get(a.path)) == null ? void 0 : _b.score) || 0) : 0) || (f.sort === "title" ? a.title.localeCompare(b.title) : (f.sort === "importance" ? (b.fm.importance || 0) - (a.fm.importance || 0) : Number(b.fm.year || 0) - Number(a.fm.year || 0)) || a.title.localeCompare(b.title));
+      });
       this.visibleEntries = entries;
       this.batchBar.toggle(["papers", "queue"].includes(this.mode));
-      this.selectionLabel.setText(`\u5DF2\u9009 ${this.selectedPapers.size} \u7BC7`);
-      this.archive.disabled = !this.selectedPapers.size;
+      this.updateSelection();
       this.list.empty();
       this.result.setText(`${entries.length} \u7BC7${this.mode === "topic" ? "\u4E13\u9898" : this.mode === "idea" ? "\u60F3\u6CD5" : "\u8BBA\u6587"}`);
       if (!entries.length) {
@@ -6478,22 +7806,35 @@ ${node.basename}` : node.basename;
           choose.addEventListener("change", () => {
             if (choose.checked) this.selectedPapers.add(entry.path);
             else this.selectedPapers.delete(entry.path);
-            this.selectionLabel.setText(`\u5DF2\u9009 ${this.selectedPapers.size} \u7BC7`);
-            this.archive.disabled = !this.selectedPapers.size;
+            this.updateSelection();
           });
         }
         const title = row.createEl("button", { cls: "pnx-library-title" });
         title.setText(entry.title);
         title.addEventListener("click", () => this.openFile(entry.path));
-        const info = [entry.fm.year, entry.direction, entry.kind === "idea" ? entry.fm.stage || "\u5F85\u505A" : entry.kind === "paper" ? entry.fm.reading || READING_UNREAD : "", ...entry.fm.tags || []].filter(Boolean).join(" \xB7 ");
-        row.createDiv({ cls: "pnx-library-info" }).setText(info);
-        if (entry.fm.summary) row.createEl("p").setText(entry.fm.summary);
+        const infoEl = row.createDiv({ cls: "pnx-library-info" });
+        const metaParts = [entry.fm.year, entry.direction].filter(Boolean);
+        if (metaParts.length) infoEl.createSpan({ cls: "pnx-library-meta-text" }).setText(metaParts.join(" \xB7 "));
+        const badgeText = entry.kind === "idea" ? entry.fm.stage || "\u5F85\u505A" : entry.kind === "paper" ? entry.fm.reading || READING_UNREAD : "";
+        if (badgeText) {
+          const tone = badgeText === "\u7CBE\u8BFB" || badgeText === "\u5DF2\u53D1\u8868" ? "is-strong" : badgeText === "\u5DF2\u8BFB" || badgeText === "\u5DF2\u6210\u7A3F" || badgeText === "\u5DF2\u6295\u7A3F" ? "is-done" : badgeText === "\u5728\u8BFB" || badgeText === "\u5728\u505A" ? "is-active" : "is-muted";
+          infoEl.createSpan({ cls: `pnx-pill-status ${tone}` }).setText(badgeText);
+        }
+        for (const tag of (entry.fm.tags || []).slice(0, 6)) {
+          infoEl.createSpan({ cls: "pnx-pill-tag" }).setText(tag);
+        }
+        if (q) {
+          const evidence = formatSearchEvidence(matches.get(entry.path).matches);
+          if (evidence.label) row.createDiv({ cls: "pnx-library-info pnx-library-evidence" }).setText("\u547D\u4E2D" + evidence.label);
+          if (evidence.excerpt || entry.fm.summary) row.createEl("p").setText(evidence.excerpt || entry.fm.summary);
+        } else if (entry.fm.summary) row.createEl("p").setText(entry.fm.summary);
         const actions = row.createDiv({ cls: "pnx-library-row-actions" });
         if (entry.kind === "paper") {
-          const read = actions.createEl("button");
+          const mainActs = actions.createDiv({ cls: "pnx-library-act-main" });
+          const read = mainActs.createEl("button", { cls: "pnx-library-open" });
           read.setText("\u6253\u5F00\u8BBA\u6587\u5361\u7247");
           read.addEventListener("click", () => this.plugin.openBrowse(entry.path));
-          const state = actions.createEl("select", { attr: { "aria-label": `\u4FEE\u6539 ${entry.title} \u7684\u9605\u8BFB\u72B6\u6001` } });
+          const state = mainActs.createEl("select", { attr: { "aria-label": `\u4FEE\u6539 ${entry.title} \u7684\u9605\u8BFB\u72B6\u6001` } });
           for (const item of this.plugin.readingOptions()) state.createEl("option", { text: item.label, attr: { value: item.value } });
           state.value = entry.fm.reading || READING_UNREAD;
           state.addEventListener("change", () => this.run(async () => {
@@ -6502,14 +7843,15 @@ ${node.basename}` : node.basename;
           }));
           const rawPdf = entry.fm.pdf;
           if (rawPdf) {
-            const pdf = actions.createEl("button");
+            const pdf = mainActs.createEl("button");
             pdf.setText("\u6253\u5F00 PDF");
             pdf.addEventListener("click", () => this.openFile(posixDirname(entry.path) + "/" + rawPdf.trim()));
           }
-          const attach = actions.createEl("button");
+          const moreActs = actions.createDiv({ cls: "pnx-library-act-more" });
+          const attach = moreActs.createEl("button");
           attach.setText(rawPdf ? "\u66FF\u6362 PDF" : "\u8865\u5145 PDF");
           attach.addEventListener("click", () => this.plugin.openPdfDialog(entry.path));
-          const remove = actions.createEl("button", { cls: "pnx-delete-paper" });
+          const remove = moreActs.createEl("button", { cls: "pnx-delete-paper" });
           remove.setText("\u5220\u9664\u8BBA\u6587");
           remove.addEventListener("click", () => this.plugin.openDeletePaper(entry.path));
         }
@@ -6540,16 +7882,19 @@ ${node.basename}` : node.basename;
         modal.contentEl.createEl("p").setText(`\u5C06 ${paths.length} \u7BC7\u8BBA\u6587\u53CA\u9644\u4EF6\u79FB\u52A8\u5230\u540C\u4E00\u4E2A\u7814\u7A76\u65B9\u5411\u3002`);
         const list = modal.contentEl.createDiv({ cls: "pnx-resource-list" });
         for (const path of paths) list.createEl("p").setText(((_a = state.index.nodes.get(path)) == null ? void 0 : _a.title) || path);
-        const select = modal.contentEl.createEl("select", { attr: { "aria-label": "\u76EE\u6807\u7814\u7A76\u65B9\u5411" } });
+        const dirRow = modal.contentEl.createDiv({ cls: "pnx-form-row" });
+        dirRow.createSpan({ cls: "pnx-form-key" }).setText("\u65B9\u5411");
+        const select = dirRow.createEl("select", { cls: "pnx-form-input", attr: { "aria-label": "\u76EE\u6807\u7814\u7A76\u65B9\u5411" } });
         for (const dir of dirs) select.createEl("option", { text: dir.label, attr: { value: dir.path } });
         select.value = ((_b = dirs[0]) == null ? void 0 : _b.path) || "";
-        const status = modal.contentEl.createDiv({ attr: { role: "status", "aria-live": "polite" } });
-        const apply = modal.contentEl.createEl("button", { cls: "mod-cta" });
-        apply.setText("\u786E\u8BA4\u5F52\u6863");
-        apply.disabled = !dirs.length;
-        const close = modal.contentEl.createEl("button");
+        const status = modal.contentEl.createDiv({ cls: "pnx-form-error", attr: { role: "status", "aria-live": "polite" } });
+        const formActions = modal.contentEl.createDiv({ cls: "pnx-form-actions" });
+        const close = formActions.createEl("button");
         close.setText("\u53D6\u6D88");
         close.addEventListener("click", () => modal.close());
+        const apply = formActions.createEl("button", { cls: "mod-cta" });
+        apply.setText("\u786E\u8BA4\u5F52\u6863");
+        apply.disabled = !dirs.length;
         let busy = false;
         const nativeClose = modal.close.bind(modal);
         modal.close = () => {
@@ -6594,9 +7939,13 @@ ${node.basename}` : node.basename;
       const modal = new Modal(this.app);
       styleModal(modal);
       modal.setTitle(kind === "topic" ? "\u65B0\u5EFA\u4E13\u9898" : "\u8BB0\u5F55\u60F3\u6CD5");
-      const input = modal.contentEl.createEl("input", { type: "text", attr: { "aria-label": "\u540D\u79F0", placeholder: kind === "topic" ? "\u60F3\u7814\u7A76\u7684\u95EE\u9898" : "\u60F3\u6CD5\u540D\u79F0" } });
+      const input = modal.contentEl.createEl("input", { type: "text", cls: "pnx-prompt-input", attr: { "aria-label": "\u540D\u79F0", placeholder: kind === "topic" ? "\u60F3\u7814\u7A76\u7684\u95EE\u9898" : "\u60F3\u6CD5\u540D\u79F0" } });
       const error = modal.contentEl.createDiv({ cls: "pnx-form-error", attr: { role: "status" } });
-      const create = modal.contentEl.createEl("button", { cls: "mod-cta" });
+      const actions = modal.contentEl.createDiv({ cls: "pnx-form-actions" });
+      const cancel = actions.createEl("button");
+      cancel.setText("\u53D6\u6D88");
+      cancel.addEventListener("click", () => modal.close());
+      const create = actions.createEl("button", { cls: "mod-cta" });
       create.setText("\u521B\u5EFA\u5E76\u6253\u5F00");
       let saving = false;
       const submit = async () => {
@@ -6688,18 +8037,33 @@ ${node.basename}` : node.basename;
     onOpen() {
       const { contentEl } = this;
       contentEl.addClass("pnx-add-paper");
-      contentEl.createEl("h3").setText("\u6DFB\u52A0\u8BBA\u6587");
+      const head = contentEl.createDiv({ cls: "pnx-add-head" });
+      const emblem = head.createDiv({ cls: "pnx-add-emblem" });
+      setIcon(emblem, "file-plus");
+      const headText = head.createDiv({ cls: "pnx-add-head-text" });
+      headText.createEl("h3").setText("\u6DFB\u52A0\u8BBA\u6587");
+      headText.createDiv({ cls: "pnx-add-sub" }).setText(
+        this.allowNoPdf ? "\u9009\u62E9 PDF \u81EA\u52A8\u63D0\u53D6\u4FE1\u606F\uFF0C\u4E5F\u53EF\u4EE5\u5148\u5EFA\u7B14\u8BB0\u4E4B\u540E\u518D\u8865\u3002" : "\u9009\u62E9\u672C\u5730 PDF\uFF0C\u81EA\u52A8\u63D0\u53D6\u6807\u9898\u3001\u4F5C\u8005\u4E0E\u6458\u8981\u3002"
+      );
+      const drop = contentEl.createDiv({ cls: "pnx-pdf-drop" });
+      const dropMain = drop.createDiv({ cls: "pnx-pdf-drop-main" });
+      const dropIcon = dropMain.createSpan({ cls: "pnx-pdf-drop-icon" });
+      setIcon(dropIcon, "file-text");
+      const dropText = dropMain.createDiv({ cls: "pnx-pdf-drop-text" });
+      const fileTitle = dropText.createDiv({ cls: "pnx-pdf-drop-title" });
+      fileTitle.setText("\u9009\u62E9\u6216\u62D6\u5165\u8BBA\u6587 PDF");
+      const fileInfo = dropText.createDiv({ cls: "pnx-form-hint" });
+      fileInfo.setText("\u4FDD\u5B58\u65F6\u4F1A\u590D\u5236\u5230\u8BBA\u6587\u5E93\uFF0C\u539F\u6587\u4EF6\u4FDD\u7559\u3002");
+      const dropActs = drop.createDiv({ cls: "pnx-pdf-drop-acts" });
+      const fileInput = drop.createEl("input", { type: "file", cls: "pnx-pdf-native-input", attr: { accept: ".pdf,application/pdf", "aria-label": "\u9009\u62E9\u8BBA\u6587 PDF" } });
+      const pickBtn = dropActs.createEl("button", { cls: "pnx-pdf-pick-btn", attr: { type: "button" } });
+      pickBtn.setText("\u9009\u62E9 PDF");
+      pickBtn.addEventListener("click", () => {
+        var _a;
+        if (!this.submitting) (_a = fileInput.click) == null ? void 0 : _a.call(fileInput);
+      });
       if (this.allowNoPdf) {
-        contentEl.createDiv({ cls: "pnx-form-hint" }).setText("\u6709 PDF \u5C31\u9009\u4E00\u4EFD\uFF0C\u6CA1\u6709\u4E5F\u53EF\u4EE5\u5148\u5EFA\u7B14\u8BB0\uFF0C\u4E4B\u540E\u518D\u8865\u3002");
-      }
-      const pickRow = contentEl.createDiv({ cls: "pnx-form-row" });
-      pickRow.createSpan({ cls: "pnx-form-key" }).setText("PDF");
-      const fileInput = pickRow.createEl("input", { type: "file", attr: { accept: ".pdf,application/pdf" } });
-      fileInput.addClass("pnx-form-file");
-      const fileInfo = pickRow.createDiv({ cls: "pnx-form-hint" });
-      fileInfo.setText("\u9009\u62E9\u4E00\u4EFD PDF\uFF0C\u4FDD\u5B58\u65F6\u4F1A\u590D\u5236\u5230\u7B14\u8BB0\u5E93\uFF0C\u539F\u6587\u4EF6\u4F1A\u4FDD\u7559\u3002");
-      if (this.allowNoPdf) {
-        const skip = pickRow.createEl("a", { cls: "pnx-form-skip" });
+        const skip = dropActs.createEl("a", { cls: "pnx-form-skip" });
         skip.setText("\u5148\u4E0D\u9009 PDF,\u53EA\u5EFA\u7B14\u8BB0");
         skip.addEventListener("click", (e) => {
           e.preventDefault();
@@ -6708,49 +8072,22 @@ ${node.basename}` : node.basename;
           this.file = null;
           this.info = null;
           fileInput.value = "";
-          fileInfo.setText("\u5148\u5EFA\u7B14\u8BB0\u3002\u4E4B\u540E\u628A PDF \u653E\u8FDB\u8BBA\u6587\u6587\u4EF6\u5939\uFF0C\u518D\u586B\u5199\u7B14\u8BB0\u7684 pdf \u5C5E\u6027\u3002");
+          drop.removeClass("has-file");
+          fileTitle.setText("\u4EC5\u521B\u5EFA\u8BBA\u6587\u7B14\u8BB0");
+          fileInfo.setText("\u4E4B\u540E\u53EF\u968F\u65F6\u901A\u8FC7\u300C\u8865\u5145 PDF\u300D\u628A\u539F\u6587\u5173\u8054\u8FDB\u6765\u3002");
         });
       }
-      const fields = {};
-      const addField = (key, label, placeholder) => {
-        const row2 = contentEl.createDiv({ cls: "pnx-form-row" });
-        row2.createSpan({ cls: "pnx-form-key" }).setText(label);
-        const input = row2.createEl("input", { type: "text", cls: "pnx-form-input" });
-        input.placeholder = placeholder;
-        fields[key] = input;
-        input.addEventListener("input", () => {
-          this.edits[key] = (this.edits[key] || 0) + 1;
-        });
-        return input;
-      };
-      const dirRow = contentEl.createDiv({ cls: "pnx-form-row" });
-      dirRow.createSpan({ cls: "pnx-form-key" }).setText("\u65B9\u5411");
-      const dirSelect = dirRow.createEl("select", { cls: "pnx-form-input" });
-      for (const d of this.directions) {
-        const opt = dirSelect.createEl("option", { attr: { value: d.name } });
-        opt.setText(d.label);
-      }
-      dirSelect.value = this.directions[0] ? this.directions[0].name : "_unfiled";
-      addField("year", "\u5E74\u4EFD", String((/* @__PURE__ */ new Date()).getFullYear()));
-      addField("slug", "\u6587\u4EF6\u540D", "\u5982 my-paper\uFF0C\u7528\u5C0F\u5199\u82F1\u6587\u548C\u77ED\u6A2A\u7EBF");
-      addField("title", "\u6807\u9898", "\u82F1\u6587\u539F\u9898");
-      addField("tags", "\u6807\u7B7E", "\u9017\u53F7\u5206\u9694,\u5982 semantic-id, codebook");
-      addField("authors", "\u4F5C\u8005", "\u9017\u53F7\u5206\u9694(\u53EF\u9009)");
-      const summaryEl = contentEl.createEl("textarea", { cls: "pnx-form-input pnx-form-textarea" });
-      summaryEl.placeholder = "\u7528\u4E00\u53E5\u8BDD\u4ECB\u7ECD\u8FD9\u7BC7\u8BBA\u6587\u7684\u95EE\u9898\u548C\u65B9\u6CD5\uFF0C\u4E5F\u53EF\u4EE5\u7A0D\u540E\u518D\u5199";
-      const summaryRow = contentEl.createDiv({ cls: "pnx-form-row" });
-      summaryRow.createSpan({ cls: "pnx-form-key" }).setText("\u7B80\u4ECB");
-      summaryRow.appendChild(summaryEl);
-      fields.summary = summaryEl;
-      summaryEl.addEventListener("input", () => {
-        this.edits.summary = (this.edits.summary || 0) + 1;
-      });
-      fileInput.addEventListener("change", async () => {
-        this.file = fileInput.files && fileInput.files[0] ? fileInput.files[0] : null;
+      const handleFile = async (selectedFile) => {
+        this.file = selectedFile || null;
         const request = ++this.requestVersion;
-        const selectedFile = this.file;
         this.info = null;
-        if (!this.file) return;
+        if (!this.file) {
+          drop.removeClass("has-file");
+          fileTitle.setText("\u9009\u62E9\u6216\u62D6\u5165\u8BBA\u6587 PDF");
+          fileInfo.setText("\u4FDD\u5B58\u65F6\u4F1A\u590D\u5236\u5230\u8BBA\u6587\u5E93\uFF0C\u539F\u6587\u4EF6\u4FDD\u7559\u3002");
+          return;
+        }
+        drop.addClass("has-file");
         const revisions = { ...this.edits };
         const isCurrent = () => request === this.requestVersion && !this.closed && !this.submitting;
         const autoFill = (key, value) => {
@@ -6759,7 +8096,8 @@ ${node.basename}` : node.basename;
         };
         this.guess = guessFromPdf(this.file.name);
         const size = `${(this.file.size / 1024 / 1024).toFixed(1)} MB`;
-        fileInfo.setText(`${this.file.name} \xB7 ${size} \xB7 \u8BFB\u53D6\u4E2D\u2026`);
+        fileTitle.setText(this.file.name);
+        fileInfo.setText(`${size} \xB7 \u6B63\u5728\u8BFB\u53D6\u5143\u6570\u636E\u2026`);
         autoFill("year", this.guess.year);
         autoFill("slug", this.guess.slug);
         autoFill("title", this.guess.title);
@@ -6773,9 +8111,9 @@ ${node.basename}` : node.basename;
           autoFill("authors", info.authors);
           if (info.abstract) autoFill("summary", info.abstract.slice(0, 300));
           const got = [info.title && "\u6807\u9898", info.authors && "\u4F5C\u8005", info.abstract && "\u6458\u8981"].filter(Boolean);
-          fileInfo.setText(`${this.file.name} \xB7 ${size} \xB7 \u5DF2\u8BFB\u5230:${got.join(" / ") || "\u65E0(\u53EF\u80FD\u662F\u626B\u63CF\u7248)"}`);
+          fileInfo.setText(`${size} \xB7 \u5DF2\u8BC6\u522B\uFF1A${got.join(" / ") || "\u65E0\uFF08\u53EF\u80FD\u662F\u626B\u63CF\u7248\uFF09"}`);
           if (info.arxivId) {
-            fileInfo.setText(fileInfo.textContent + ` \xB7 arXiv:${info.arxivId} \u67E5\u8BE2\u4E2D\u2026`);
+            fileInfo.setText(`${size} \xB7 \u6B63\u5728\u67E5\u8BE2 arXiv:${info.arxivId}\u2026`);
             const ax = await fetchArxivMeta(info.arxivId);
             if (!isCurrent()) return;
             if (ax) {
@@ -6783,19 +8121,73 @@ ${node.basename}` : node.basename;
               autoFill("authors", ax.authors);
               if (ax.abstract) autoFill("summary", ax.abstract.slice(0, 400));
               this.info = Object.assign({}, info, ax);
-              fileInfo.setText(`${this.file.name} \xB7 ${size} \xB7 arXiv:${info.arxivId} \u5DF2\u8865\u5145\u6807\u9898\u3001\u4F5C\u8005\u548C\u6458\u8981`);
+              fileInfo.setText(`${size} \xB7 arXiv:${info.arxivId} \u5DF2\u8865\u5168\u6807\u9898\u3001\u4F5C\u8005\u4E0E\u6458\u8981`);
             } else {
-              fileInfo.setText(`${this.file.name} \xB7 ${size} \xB7 \u6682\u65F6\u6CA1\u8FDE\u4E0A arXiv\uFF0C\u5DF2\u4FDD\u7559\u672C\u5730\u8BFB\u53D6\u7684\u4FE1\u606F`);
+              fileInfo.setText(`${size} \xB7 \u6682\u672A\u8FDE\u4E0A arXiv\uFF0C\u5DF2\u4FDD\u7559\u672C\u5730\u8BFB\u53D6\u4FE1\u606F`);
             }
           }
         } catch (err2) {
           if (!isCurrent()) return;
-          fileInfo.setText(`${this.file.name} \xB7 ${size} \xB7 \u89E3\u6790\u5931\u8D25:${err2.message}(\u53EF\u624B\u52A8\u586B)`);
+          fileInfo.setText(`${size} \xB7 \u89E3\u6790\u5931\u8D25\uFF1A${err2.message}\uFF08\u53EF\u624B\u52A8\u586B\u5199\uFF09`);
         }
+      };
+      fileInput.addEventListener("change", () => handleFile(fileInput.files && fileInput.files[0] ? fileInput.files[0] : null));
+      drop.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        if (!this.submitting) drop.addClass("is-drag");
       });
-      const err = contentEl.createDiv({ cls: "pnx-form-error" });
-      const row = contentEl.createDiv({ cls: "pnx-form-actions" });
-      const ok = row.createEl("button", { cls: "mod-cta" });
+      drop.addEventListener("dragleave", () => drop.removeClass("is-drag"));
+      drop.addEventListener("drop", (e) => {
+        var _a, _b;
+        e.preventDefault();
+        drop.removeClass("is-drag");
+        if (this.submitting) return;
+        const dropped = (_b = (_a = e.dataTransfer) == null ? void 0 : _a.files) == null ? void 0 : _b[0];
+        if (dropped && /\.pdf$/i.test(dropped.name || "")) handleFile(dropped);
+      });
+      const form = contentEl.createDiv({ cls: "pnx-add-form" });
+      const fields = {};
+      const mkField = (parent, key, label, placeholder, cls = "") => {
+        const box = parent.createDiv({ cls: "pnx-field" + (cls ? " " + cls : "") });
+        box.createEl("label", { cls: "pnx-field-label" }).setText(label);
+        const input = box.createEl("input", { type: "text", cls: "pnx-form-input" });
+        input.placeholder = placeholder;
+        fields[key] = input;
+        input.addEventListener("input", () => {
+          this.edits[key] = (this.edits[key] || 0) + 1;
+        });
+        return input;
+      };
+      mkField(form, "title", "\u8BBA\u6587\u6807\u9898", "\u82F1\u6587\u539F\u9898");
+      const idRow = form.createDiv({ cls: "pnx-add-row pnx-add-row-3" });
+      mkField(idRow, "year", "\u5E74\u4EFD", String((/* @__PURE__ */ new Date()).getFullYear()), "pnx-field-year");
+      mkField(idRow, "slug", "\u6587\u4EF6\u540D", "\u5982 my-paper\uFF0C\u5C0F\u5199\u82F1\u6587\u548C\u77ED\u6A2A\u7EBF");
+      const dirBox = idRow.createDiv({ cls: "pnx-field" });
+      dirBox.createEl("label", { cls: "pnx-field-label" }).setText("\u7814\u7A76\u65B9\u5411");
+      const dirSelect = dirBox.createEl("select", { cls: "pnx-form-input" });
+      for (const d of this.directions) {
+        const opt = dirSelect.createEl("option", { attr: { value: d.name } });
+        opt.setText(d.label);
+      }
+      dirSelect.value = this.directions[0] ? this.directions[0].name : "_unfiled";
+      const metaRow = form.createDiv({ cls: "pnx-add-row pnx-add-row-2" });
+      mkField(metaRow, "tags", "\u6807\u7B7E", "\u9017\u53F7\u5206\u9694\uFF0C\u5982 semantic-id, codebook");
+      mkField(metaRow, "authors", "\u4F5C\u8005", "\u9017\u53F7\u5206\u9694\uFF08\u53EF\u9009\uFF09");
+      const sumBox = form.createDiv({ cls: "pnx-field" });
+      sumBox.createEl("label", { cls: "pnx-field-label" }).setText("\u4E00\u53E5\u8BDD\u7B80\u4ECB");
+      const summaryEl = sumBox.createEl("textarea", { cls: "pnx-form-input pnx-form-textarea" });
+      summaryEl.placeholder = "\u7528\u4E00\u53E5\u8BDD\u4ECB\u7ECD\u8FD9\u7BC7\u8BBA\u6587\u7684\u95EE\u9898\u548C\u65B9\u6CD5\uFF0C\u4E5F\u53EF\u4EE5\u7A0D\u540E\u518D\u5199";
+      fields.summary = summaryEl;
+      summaryEl.addEventListener("input", () => {
+        this.edits.summary = (this.edits.summary || 0) + 1;
+      });
+      const footer = contentEl.createDiv({ cls: "pnx-add-footer" });
+      const err = footer.createDiv({ cls: "pnx-form-error" });
+      const row = footer.createDiv({ cls: "pnx-form-actions" });
+      const cancel = row.createEl("button", { attr: { type: "button" } });
+      cancel.setText("\u53D6\u6D88");
+      cancel.addEventListener("click", () => this.close());
+      const ok = row.createEl("button", { cls: "mod-cta", attr: { type: "button" } });
       ok.setText("\u521B\u5EFA");
       ok.addEventListener("click", async () => {
         if (this.submitting) return;
@@ -6834,12 +8226,18 @@ ${node.basename}` : node.basename;
           if (!result || !result.notePath) throw new Error("\u5C1A\u672A\u786E\u8BA4\u4FDD\u5B58\u6210\u529F\uFF0C\u5185\u5BB9\u5DF2\u4FDD\u7559\uFF0C\u8BF7\u91CD\u8BD5\u3002");
           this.submitting = false;
           contentEl.empty();
-          contentEl.createEl("h3").setText("\u8BBA\u6587\u5DF2\u6536\u5F55");
-          contentEl.createEl("p").setText(payload.title || payload.slug);
-          const acts = contentEl.createDiv({ cls: "pnx-form-actions" });
-          for (const [label, path] of [["\u6253\u5F00\u8BBA\u6587\u5361\u7247", result.notePath], ["\u6253\u5F00\u539F\u6587 PDF", result.pdfPath]]) {
+          const doneWrap = contentEl.createDiv({ cls: "pnx-add-done" });
+          const doneIcon = doneWrap.createDiv({ cls: "pnx-add-done-icon" });
+          setIcon(doneIcon, "circle-check");
+          doneWrap.createEl("h3").setText("\u8BBA\u6587\u5DF2\u6536\u5F55");
+          doneWrap.createEl("p", { cls: "pnx-add-done-title" }).setText(payload.title || payload.slug);
+          const acts = contentEl.createDiv({ cls: "pnx-form-actions pnx-add-done-acts" });
+          const done = acts.createEl("button", { attr: { type: "button" } });
+          done.setText("\u5B8C\u6210");
+          done.addEventListener("click", () => this.close());
+          for (const [label, path, isPrimary] of [["\u6253\u5F00\u539F\u6587 PDF", result.pdfPath, false], ["\u6253\u5F00\u8BBA\u6587\u5361\u7247", result.notePath, true]]) {
             if (!path) continue;
-            const button = acts.createEl("button", { cls: "mod-cta" });
+            const button = acts.createEl("button", { cls: isPrimary ? "mod-cta" : "", attr: { type: "button" } });
             button.setText(label);
             button.addEventListener("click", async () => {
               const file = this.app.vault.getAbstractFileByPath(path);
@@ -6852,9 +8250,6 @@ ${node.basename}` : node.basename;
               else await this.app.workspace.getLeaf("tab").openFile(file);
             });
           }
-          const done = acts.createEl("button");
-          done.setText("\u5B8C\u6210");
-          done.addEventListener("click", () => this.close());
         } catch (error) {
           this.submitting = false;
           for (const input of contentEl.querySelectorAll("input, textarea, select, button")) input.disabled = false;
@@ -6862,10 +8257,7 @@ ${node.basename}` : node.basename;
           err.setText(error.message);
         }
       });
-      const cancel = row.createEl("button");
-      cancel.setText("\u53D6\u6D88");
-      cancel.addEventListener("click", () => this.close());
-      window.setTimeout(() => fileInput.focus(), 50);
+      window.setTimeout(() => fields.title.focus(), 50);
     }
     close() {
       if (!this.submitting) super.close();
@@ -6935,8 +8327,10 @@ ${node.basename}` : node.basename;
       const el = this.contentEl;
       el.addClass("pnx-browse");
       const top = el.createDiv({ cls: "pnx-browse-top" });
-      top.createEl("h2").setText("\u8BBA\u6587\u5361\u7247");
-      this.poolEl = top.createDiv({ cls: "pnx-browse-pool" });
+      const topLeft = top.createDiv({ cls: "pnx-browse-top-left" });
+      topLeft.createEl("h2").setText("\u8BBA\u6587\u5361\u7247");
+      this.poolEl = topLeft.createDiv({ cls: "pnx-browse-pool" });
+      const topTools = top.createDiv({ cls: "pnx-browse-top-tools", attr: { role: "group", "aria-label": "\u8BBA\u6587\u5DE5\u5177" } });
       this.article = el.createEl("article", { cls: "pnx-browse-article" });
       this.article.addEventListener("scroll", () => {
         if (this.editing || this.restoringPosition || !this.file) return;
@@ -6949,6 +8343,7 @@ ${node.basename}` : node.basename;
       const heading = this.article.createEl("header", { cls: "pnx-browse-heading" });
       this.title = heading.createEl("h3", { cls: "pnx-browse-title" });
       this.info = heading.createDiv({ cls: "pnx-card-authors" });
+      this.meta = heading.createDiv({ cls: "pnx-card-meta pnx-browse-meta" });
       this.reader = this.article.createDiv({ cls: "pnx-browse-reader" });
       this.sections = {};
       for (const [key, title] of [["overview", "\u6574\u4F53\u7EFC\u8FF0"], ["notes", "\u9605\u8BFB\u968F\u8BB0"]]) {
@@ -6967,9 +8362,8 @@ ${node.basename}` : node.basename;
         this.sections[key] = { titleEl, content, input };
       }
       const footer = el.createDiv({ cls: "pnx-browse-footer" });
-      this.meta = footer.createDiv({ cls: "pnx-card-meta" });
       const actions = footer.createDiv({ cls: "pnx-browse-actions" });
-      const auxiliary = actions.createDiv({ cls: "pnx-paper-tools", attr: { role: "group", "aria-label": "\u8BBA\u6587\u64CD\u4F5C" } });
+      const auxiliary = actions.createDiv({ cls: "pnx-paper-tools", attr: { role: "group", "aria-label": "\u7F16\u8F91\u64CD\u4F5C" } });
       const primary = actions.createDiv({ cls: "pnx-paper-primary", attr: { role: "group", "aria-label": "\u9605\u8BFB\u64CD\u4F5C" } });
       this.editButton = this.button(auxiliary, "\u7F16\u8F91\u5185\u5BB9", () => this.run(async () => {
         if (this.editing) {
@@ -7002,7 +8396,7 @@ ${node.basename}` : node.basename;
         this.closed = true;
         super.close();
       }));
-      this.graphButton = this.button(auxiliary, "\u5728\u56FE\u8C31\u4E2D\u67E5\u770B", () => this.run(async () => {
+      this.graphButton = this.button(topTools, "\u5728\u56FE\u8C31\u4E2D\u67E5\u770B", () => this.run(async () => {
         await this.savePending();
         await this.plugin.activateView();
         const leaf = this.app.workspace.getLeavesOfType(VIEW_TYPE)[0];
@@ -7015,11 +8409,11 @@ ${node.basename}` : node.basename;
       }));
       this.nextButton = this.button(primary, "\u518D\u5237\u4E00\u7BC7", () => this.run(() => this.nextPaper()));
       this.openButton.addClass("pnx-paper-open");
-      this.pdfButton = this.button(auxiliary, "\u8865\u5145\uFF0F\u66FF\u6362 PDF", () => this.run(async () => {
+      this.pdfButton = this.button(topTools, "\u8865\u5145\uFF0F\u66FF\u6362 PDF", () => this.run(async () => {
         await this.savePending();
         await this.plugin.openPdfDialog(this.file.path);
       }));
-      this.deleteButton = this.button(auxiliary, "\u5220\u9664\u8BBA\u6587", () => this.run(async () => {
+      this.deleteButton = this.button(topTools, "\u5220\u9664\u8BBA\u6587", () => this.run(async () => {
         await this.savePending();
         await this.plugin.openDeletePaper(this.file.path, async () => {
           this.closed = true;
@@ -7320,6 +8714,7 @@ ${node.basename}` : node.basename;
       this.registerEvent(this.app.vault.on("rename", (file, oldPath) => activityLog(this).rename(file, oldPath)));
       this.registerEvent(this.app.vault.on("delete", (file) => activityLog(this).remove(file)));
       this.register(() => {
+        if (this.paperSearch && typeof this.paperSearch.clear === "function") this.paperSearch.clear();
         activityLog(this).dispose().catch((error) => this.reportActivityError(error));
       });
       for (const event of ["create", "modify", "delete", "rename"]) {
@@ -7332,11 +8727,12 @@ ${node.basename}` : node.basename;
           }
         }));
       }
+      if (typeof addIcon === "function") addIcon(PINAKES_ICON_ID, PINAKES_ICON_SVG);
       this.addSettingTab(new ExplorerSettingTab(this.app, this));
       this.registerView(VIEW_TYPE, (leaf) => new ExplorerView(leaf, this));
       this.registerView(HOME_VIEW_TYPE, (leaf) => new HomeView(leaf, this));
       this.registerView(LIBRARY_VIEW_TYPE, (leaf) => new LibraryView(leaf, this));
-      this.addRibbonIcon("house", "Pinakes \u9996\u9875", () => this.activateHome());
+      this.addRibbonIcon(PINAKES_ICON_ID, "Pinakes \u9996\u9875", () => this.activateHome());
       this.addCommand({ id: "open-home", name: "\u6253\u5F00\u9996\u9875", callback: () => this.activateHome() });
       this.addCommand({ id: "browse-papers", name: "\u5237\u4E00\u5237\u8BBA\u6587", callback: () => this.openBrowse() });
       this.noteCardActions = /* @__PURE__ */ new Map();
@@ -7358,6 +8754,7 @@ ${node.basename}` : node.basename;
         return true;
       } });
       this.addCommand({ id: "open-library", name: "\u6253\u5F00\u8BBA\u6587\u5E93", callback: () => this.activateLibrary("papers") });
+      this.addCommand({ id: "attach-current-library", name: "\u8BBA\u6587\u5E93\u540C\u6B65", callback: () => this.openLibraryAttachment() });
       this.addCommand({ id: "open-queue", name: "\u6253\u5F00\u9605\u8BFB\u961F\u5217", callback: () => this.activateLibrary("queue") });
       this.addCommand({ id: "recover-operations", name: "\u6062\u590D\u672A\u5B8C\u6210\u64CD\u4F5C", callback: () => this.openRecovery() });
       const capture = () => {
@@ -7672,6 +9069,653 @@ ${node.basename}` : node.basename;
       else await leaf.view.refresh();
       await this.app.workspace.revealLeaf(leaf);
       return leaf.view;
+    }
+    openLibraryAttachment() {
+      const modal = new Modal(this.app);
+      styleModal(modal);
+      modal.setTitle("\u540C\u6B65\u4E0E\u6253\u5305");
+      const service = libraryService(this);
+      let open = true;
+      let busy = false;
+      const nativeClose = modal.close.bind(modal);
+      modal.close = () => {
+        if (!busy) nativeClose();
+      };
+      modal.onClose = () => {
+        open = false;
+        modal.contentEl.empty();
+      };
+      modal.onOpen = async () => {
+        const body = modal.contentEl;
+        body.addClass("pnx-attach");
+        const el = (parent, tag, cls, text) => {
+          const node = parent.createEl(tag, cls ? { cls } : {});
+          if (text != null) node.setText(text);
+          return node;
+        };
+        const icon = (parent, name, cls) => {
+          const holder = el(parent, "span", cls);
+          setIcon(holder, name);
+          return holder;
+        };
+        const header = el(body, "div", "pnx-attach-header");
+        const content = el(body, "div", "pnx-attach-body");
+        const footer = el(body, "div", "pnx-attach-footer");
+        const status = el(footer, "div", "pnx-attach-status", "");
+        status.setAttribute("role", "status");
+        status.setAttribute("aria-live", "polite");
+        const footerActions = el(footer, "div", "pnx-attach-actions");
+        const setStatus = (text, tone = "") => {
+          if (!open) return;
+          status.removeClass("is-error");
+          status.removeClass("is-ok");
+          if (tone) status.addClass(tone);
+          status.setText(text || "");
+        };
+        const button = (parent, text, action, { primary = false, title = "", cls = "" } = {}) => {
+          const classes = [primary ? "mod-cta" : "", cls].filter(Boolean).join(" ");
+          const node = parent.createEl("button", { cls: classes, attr: { type: "button", ...title ? { title } : {} } });
+          node.setText(text);
+          node.addEventListener("click", async () => {
+            if (node.disabled || busy) return;
+            busy = true;
+            node.disabled = true;
+            try {
+              await action();
+            } catch (error) {
+              setStatus(error.message, "is-error");
+            } finally {
+              busy = false;
+              if (open) node.disabled = false;
+            }
+          });
+          return node;
+        };
+        const closeButton = (parent, primary = false) => {
+          const node = parent.createEl("button", { cls: primary ? "mod-cta" : "", attr: { type: "button" } });
+          node.setText("\u5173\u95ED");
+          node.addEventListener("click", () => {
+            if (!busy) nativeClose();
+          });
+          return node;
+        };
+        const revealPath = (targetPath) => {
+          var _a;
+          try {
+            const electron = require("electron");
+            if ((_a = electron == null ? void 0 : electron.shell) == null ? void 0 : _a.showItemInFolder) {
+              electron.shell.showItemInFolder(targetPath);
+              return true;
+            }
+          } catch (_) {
+          }
+          return false;
+        };
+        const renderAll = async (preserveStatus = false) => {
+          var _a;
+          header.empty();
+          header.addClass("pnx-attach-loading");
+          header.setText("\u6B63\u5728\u68C0\u67E5\u8FD9\u5EA7\u8BBA\u6587\u5E93\u2026");
+          content.empty();
+          footerActions.empty();
+          if (!preserveStatus) setStatus("");
+          try {
+            const report = await service.preflightAttachment();
+            if (!open) return;
+            header.empty();
+            header.removeClass("pnx-attach-loading");
+            icon(el(header, "div", "pnx-attach-emblem"), "package");
+            const identity = el(header, "div", "pnx-attach-id");
+            const nameRow = el(identity, "div", "pnx-attach-name");
+            el(nameRow, "span", "pnx-attach-vault-name", report.vaultName);
+            el(
+              nameRow,
+              "span",
+              "pnx-attach-state" + (report.compatible ? " is-ok" : ""),
+              report.compatible ? `${report.paperCount} \u7BC7\u8BBA\u6587 \xB7 ${report.pdfCount} \u4EFD PDF` : "\u672A\u8BC6\u522B"
+            );
+            const pathRow = el(identity, "div", "pnx-attach-path-row");
+            el(pathRow, "span", "pnx-attach-path", report.vaultPath || "\u65E0\u6CD5\u8BFB\u53D6\u672C\u5730\u8DEF\u5F84");
+            if (report.vaultPath && ((_a = navigator == null ? void 0 : navigator.clipboard) == null ? void 0 : _a.writeText)) {
+              const copyPath = el(pathRow, "button", "pnx-attach-copy", "\u590D\u5236\u8DEF\u5F84");
+              copyPath.setAttribute("type", "button");
+              copyPath.addEventListener("click", async () => {
+                try {
+                  await navigator.clipboard.writeText(report.vaultPath);
+                  setStatus("\u5DF2\u590D\u5236\u8BBA\u6587\u5E93\u8DEF\u5F84\u3002", "is-ok");
+                } catch (_) {
+                  setStatus("\u672A\u80FD\u590D\u5236\u5230\u526A\u8D34\u677F\u3002", "is-error");
+                }
+              });
+            }
+            if (!report.compatible) {
+              el(content, "p", "pnx-attach-empty", "\u8FD9\u4E2A\u6587\u4EF6\u5939\u91CC\u8FD8\u6CA1\u6709 Pinakes \u7684\u8BBA\u6587\u7ED3\u6784\uFF0C\u73B0\u6709\u6587\u4EF6\u4E0D\u4F1A\u88AB\u6539\u52A8\u3002\u53EF\u4EE5\u4ECE\u9996\u9875\u300C\u6DFB\u52A0\u8BBA\u6587\u300D\u5F00\u59CB\u6536\u5F55\u3002");
+              closeButton(footerActions, true);
+              return;
+            }
+            if (typeof service.exportBundle === "function") {
+              const bundleCard = el(content, "section", "pnx-attach-section pnx-bundle-card");
+              const bundleHead = el(bundleCard, "div", "pnx-sync-head");
+              const titleGroup = el(bundleHead, "div", "pnx-bundle-head-title");
+              el(titleGroup, "h3", "pnx-attach-section-title", "\u77E5\u8BC6\u5E93\u6253\u5305\u8FC1\u79FB\uFF08.pinakes.zip\uFF09");
+              el(titleGroup, "span", "pnx-bundle-sub", "\u65E0\u9700\u914D\u7F6E Git \u6216 AI\uFF0C\u5355\u6587\u4EF6\u5BFC\u51FA\u5907\u4EFD\u4E0E\u8DE8\u8BBE\u5907\u589E\u91CF\u5408\u5E76");
+              const tabBar = el(bundleCard, "div", "pnx-bundle-tabs");
+              const exportTabBtn = el(tabBar, "button", "is-on", "\u5BFC\u51FA\u5927\u5305");
+              exportTabBtn.setAttribute("type", "button");
+              const importTabBtn = el(tabBar, "button", "", "\u5BFC\u5165 / \u5408\u5E76");
+              importTabBtn.setAttribute("type", "button");
+              const exportPane = el(bundleCard, "div", "pnx-bundle-pane");
+              const importPane = el(bundleCard, "div", "pnx-bundle-pane");
+              importPane.hide();
+              const switchTab = (mode) => {
+                const isExport = mode === "export";
+                exportTabBtn.toggleClass("is-on", isExport);
+                importTabBtn.toggleClass("is-on", !isExport);
+                exportPane.toggle(isExport);
+                importPane.toggle(!isExport);
+              };
+              exportTabBtn.addEventListener("click", () => switchTab("export"));
+              importTabBtn.addEventListener("click", () => switchTab("import"));
+              let exportMode = "notes";
+              let includeAiGuide = true;
+              const modeGrid = el(exportPane, "div", "pnx-bundle-modes");
+              const makeModeCard = (key, title, desc, badgeText) => {
+                const card = el(modeGrid, "button", "pnx-bundle-mode" + (key === exportMode ? " is-selected" : ""));
+                card.setAttribute("type", "button");
+                const top = el(card, "div", "pnx-bundle-mode-top");
+                el(top, "b", null, title);
+                el(top, "span", "pnx-bundle-mode-badge", badgeText);
+                el(card, "span", "pnx-bundle-mode-desc", desc);
+                return card;
+              };
+              const notesCard = makeModeCard("notes", "\u8F7B\u91CF\u7B14\u8BB0\u5305", "\u4EC5\u6253\u5305 Markdown \u7B14\u8BB0\u3001\u7D22\u5F15\u4E0E Schema\uFF0C\u4F53\u79EF\u5C0F\u5DE7\uFF0C\u9002\u5408\u5FEB\u901F\u4F20\u9012\u4E0E\u7559\u6863\u3002", "\u51E0 MB");
+              const fullCard = makeModeCard("full", "\u5B8C\u6574\u8FC1\u79FB\u5927\u5305", "\u5305\u542B\u5168\u90E8\u7B14\u8BB0\u3001\u7D22\u5F15\u3001Schema \u4E0E\u8BBA\u6587 PDF \u539F\u6587\uFF0C\u6362\u7535\u8111\u4E00\u5305\u5E26\u8D70\u3002", `${report.pdfCount} \u4EFD PDF`);
+              const selectMode = (next) => {
+                exportMode = next;
+                notesCard.toggleClass("is-selected", next === "notes");
+                fullCard.toggleClass("is-selected", next === "full");
+              };
+              notesCard.addEventListener("click", () => selectMode("notes"));
+              fullCard.addEventListener("click", () => selectMode("full"));
+              const optRow = el(exportPane, "label", "pnx-bundle-check");
+              const aiCheck = el(optRow, "input");
+              aiCheck.setAttribute("type", "checkbox");
+              aiCheck.checked = true;
+              aiCheck.addEventListener("change", () => {
+                includeAiGuide = !!aiCheck.checked;
+              });
+              const optBody = el(optRow, "span", "pnx-bundle-check-text");
+              el(optBody, "b", null, "\u9644\u5E26 AI \u534F\u4F5C\u6307\u5357\uFF08\u81EA\u5305\u542B\uFF09");
+              el(optBody, "span", null, "\u81EA\u52A8\u6253\u5165\u89C4\u8303\u8BF4\u660E\uFF0C\u89E3\u538B\u540E\u4EFB\u610F AI \u8FDB\u76EE\u5F55\u5373\u53EF\u534F\u4F5C\uFF0C\u4E0D\u4F9D\u8D56\u6E90\u7801\u4ED3\u5E93");
+              const exportResult = el(exportPane, "div", "pnx-bundle-result");
+              exportResult.hide();
+              const exportBar = el(exportPane, "div", "pnx-bundle-actions");
+              button(exportBar, "\u5BFC\u51FA .pinakes.zip", async () => {
+                var _a2;
+                exportResult.hide();
+                setStatus(exportMode === "full" ? "\u6B63\u5728\u6253\u5305\u7B14\u8BB0\u4E0E PDF \u539F\u6587\u2026" : "\u6B63\u5728\u6253\u5305\u8F7B\u91CF\u7B14\u8BB0\u5305\u2026");
+                const res = await service.exportBundle({
+                  mode: exportMode,
+                  includeAiGuide,
+                  onProgress: ({ done, total }) => {
+                    if (open) setStatus(`\u6B63\u5728\u6253\u5305\uFF08${done} / ${total}\uFF09\u2026`);
+                  }
+                });
+                if (!open) return;
+                const summaryText = `\u5BFC\u51FA\u5B8C\u6210\uFF1A${res.fileCount} \u4E2A\u6587\u4EF6\uFF08${res.paperCount} \u7BC7\u8BBA\u6587${res.pdfCount ? ` \xB7 ${res.pdfCount} \u4EFD PDF` : ""}\uFF09\uFF0C\u5171 ${formatBytes(res.size)}`;
+                new Notice(summaryText);
+                setStatus(summaryText, "is-ok");
+                exportResult.empty();
+                exportResult.show();
+                el(exportResult, "div", "pnx-bundle-result-title", summaryText);
+                if (res.outputPath) {
+                  el(exportResult, "div", "pnx-attach-path", res.outputPath);
+                  const resBtns = el(exportResult, "div", "pnx-bundle-result-btns");
+                  const revealBtn = el(resBtns, "button", "pnx-sync-mini-btn", "\u5728\u6587\u4EF6\u5939\u4E2D\u663E\u793A");
+                  revealBtn.setAttribute("type", "button");
+                  revealBtn.addEventListener("click", () => {
+                    if (!revealPath(res.outputPath)) setStatus("\u65E0\u6CD5\u81EA\u52A8\u6253\u5F00\u7CFB\u7EDF\u6587\u4EF6\u7BA1\u7406\u5668\uFF0C\u8BF7\u590D\u5236\u8DEF\u5F84\u524D\u5F80\u67E5\u770B\u3002", "is-error");
+                  });
+                  if ((_a2 = navigator == null ? void 0 : navigator.clipboard) == null ? void 0 : _a2.writeText) {
+                    const copyOut = el(resBtns, "button", "pnx-sync-mini-btn", "\u590D\u5236\u6587\u4EF6\u8DEF\u5F84");
+                    copyOut.setAttribute("type", "button");
+                    copyOut.addEventListener("click", async () => {
+                      await navigator.clipboard.writeText(res.outputPath);
+                      setStatus("\u5DF2\u590D\u5236\u5BFC\u51FA\u5305\u8DEF\u5F84\u3002", "is-ok");
+                    });
+                  }
+                }
+              }, { primary: true });
+              let selectedBundle = null;
+              let bundlePreview = null;
+              let conflictPolicy = "keep-local";
+              el(importPane, "p", "pnx-bundle-hint", "\u9009\u62E9\u4E00\u4E2A .pinakes.zip \u6587\u4EF6\uFF0C\u5BFC\u5165\u524D\u4F1A\u81EA\u52A8\u626B\u63CF\u5DEE\u5F02\uFF0C\u9ED8\u8BA4\u4FDD\u7559\u4F60\u672C\u5730\u4FEE\u6539\u8FC7\u7684\u7B14\u8BB0\u3002");
+              const pickRow = el(importPane, "div", "pnx-bundle-pick");
+              const fileInput = el(pickRow, "input", "pnx-bundle-file");
+              fileInput.setAttribute("type", "file");
+              fileInput.setAttribute("accept", ".zip,.pinakes.zip,application/zip");
+              fileInput.setAttribute("aria-label", "\u9009\u62E9\u8981\u5BFC\u5165\u7684 Pinakes \u77E5\u8BC6\u5E93\u5305");
+              const previewBox = el(importPane, "div", "pnx-bundle-preview");
+              previewBox.hide();
+              const renderImportPreview = () => {
+                previewBox.empty();
+                if (!bundlePreview) {
+                  previewBox.hide();
+                  return;
+                }
+                previewBox.show();
+                const meta = [
+                  bundlePreview.sourceVault ? `\u6765\u6E90\uFF1A${bundlePreview.sourceVault}` : "",
+                  bundlePreview.mode === "full" ? "\u5B8C\u6574\u5927\u5305" : "\u8F7B\u91CF\u7B14\u8BB0\u5305",
+                  `${bundlePreview.paperCount} \u7BC7\u8BBA\u6587`,
+                  bundlePreview.pdfCount ? `${bundlePreview.pdfCount} \u4EFD PDF` : "",
+                  formatBytes(bundlePreview.totalBytes)
+                ].filter(Boolean).join(" \xB7 ");
+                el(previewBox, "div", "pnx-bundle-preview-meta", meta);
+                const counts = el(previewBox, "div", "pnx-bundle-counts");
+                el(counts, "span", "pnx-sync-badge is-add", `\u65B0\u589E ${bundlePreview.added.length}`);
+                el(counts, "span", "pnx-sync-badge is-mod", `\u672C\u5730\u4E0D\u540C ${bundlePreview.conflicts.length}`);
+                el(counts, "span", "pnx-attach-state", `\u4E00\u81F4\u8DF3\u8FC7 ${bundlePreview.identical.length}`);
+                if (bundlePreview.conflicts.length > 0) {
+                  const policyRow = el(previewBox, "div", "pnx-attach-row pnx-bundle-policy");
+                  el(policyRow, "span", "pnx-attach-row-label", "\u51B2\u7A81\u7B56\u7565");
+                  const policySelect = el(policyRow, "select", "pnx-attach-select");
+                  policySelect.setAttribute("aria-label", "\u5BFC\u5165\u51B2\u7A81\u5904\u7406\u7B56\u7565");
+                  policySelect.createEl("option", { text: "\u4FDD\u7559\u672C\u5730\u6587\u4EF6\uFF08\u4EC5\u8865\u5145\u65B0\u589E\uFF0C\u63A8\u8350\uFF09", attr: { value: "keep-local" } });
+                  policySelect.createEl("option", { text: "\u5907\u4EFD\u65E7\u6587\u4EF6\u540E\u8986\u76D6\u66F4\u65B0", attr: { value: "backup-and-replace" } });
+                  policySelect.value = conflictPolicy;
+                  policySelect.addEventListener("change", () => {
+                    conflictPolicy = policySelect.value;
+                  });
+                }
+                if (bundlePreview.added.length || bundlePreview.conflicts.length) {
+                  const diffDetails = el(previewBox, "details", "pnx-attach-changes");
+                  const diffSummary = el(diffDetails, "summary", "pnx-attach-ai-summary");
+                  el(diffSummary, "span", null, `\u67E5\u770B\u53D8\u66F4\u6587\u4EF6\uFF08${bundlePreview.added.length + bundlePreview.conflicts.length}\uFF09`);
+                  icon(diffSummary, "chevron-right", "pnx-attach-chevron");
+                  const ul = el(diffDetails, "ul", "pnx-attach-issues");
+                  for (const item of bundlePreview.added.slice(0, 60)) {
+                    const li = el(ul, "li", "pnx-attach-change");
+                    el(li, "span", "pnx-attach-change-type is-add", "\u65B0\u589E");
+                    el(li, "span", "pnx-attach-change-path", item.path);
+                  }
+                  for (const item of bundlePreview.conflicts.slice(0, 60)) {
+                    const li = el(ul, "li", "pnx-attach-change");
+                    el(li, "span", "pnx-attach-change-type is-mod", "\u4E0D\u540C");
+                    el(li, "span", "pnx-attach-change-path", item.path);
+                  }
+                }
+                const importBar = el(previewBox, "div", "pnx-bundle-actions");
+                const nothingToDo = !bundlePreview.added.length && !bundlePreview.conflicts.length;
+                if (nothingToDo) {
+                  el(previewBox, "p", "pnx-sync-clean", "\u5F53\u524D\u77E5\u8BC6\u5E93\u4E0E\u8BE5\u5305\u5185\u5BB9\u5B8C\u5168\u4E00\u81F4\uFF0C\u65E0\u9700\u5BFC\u5165\u3002");
+                } else {
+                  button(importBar, "\u786E\u8BA4\u5BFC\u5165\u5E76\u5408\u5E76", async () => {
+                    setStatus("\u6B63\u5728\u5BFC\u5165\u5E76\u5408\u5E76\u6587\u4EF6\u2026");
+                    const res = await service.importBundle(selectedBundle, {
+                      conflictPolicy,
+                      onProgress: ({ done, total }) => {
+                        if (open) setStatus(`\u6B63\u5728\u5408\u5E76\uFF08${done} / ${total}\uFF09\u2026`);
+                      }
+                    });
+                    paperSearch(this).invalidate();
+                    try {
+                      await this.refreshBrowseViews();
+                    } catch (_) {
+                    }
+                    const msg = `\u5408\u5E76\u5B8C\u6210\uFF1A\u65B0\u589E ${res.added} \u4E2A${res.updated ? `\uFF0C\u66F4\u65B0 ${res.updated} \u4E2A` : ""}${res.skipped ? `\uFF0C\u4FDD\u7559\u672C\u5730 ${res.skipped} \u4E2A` : ""}`;
+                    new Notice(msg);
+                    setStatus(msg + (res.backupDir ? "\uFF08\u8986\u76D6\u524D\u5DF2\u5907\u4EFD\uFF09" : "") + "\u3002", "is-ok");
+                    bundlePreview = await service.previewBundleImport(selectedBundle);
+                    if (open) renderImportPreview();
+                  }, { primary: true });
+                }
+              };
+              fileInput.addEventListener("change", async () => {
+                selectedBundle = fileInput.files && fileInput.files[0] ? fileInput.files[0] : null;
+                bundlePreview = null;
+                if (!selectedBundle) {
+                  renderImportPreview();
+                  return;
+                }
+                setStatus("\u6B63\u5728\u626B\u63CF\u5BFC\u5165\u5305\u5DEE\u5F02\u2026");
+                try {
+                  bundlePreview = await service.previewBundleImport(selectedBundle);
+                  if (!open) return;
+                  setStatus("\u5DEE\u5F02\u626B\u63CF\u5B8C\u6210\uFF0C\u786E\u8BA4\u540E\u5373\u53EF\u5408\u5E76\u3002", "is-ok");
+                  renderImportPreview();
+                } catch (error) {
+                  bundlePreview = null;
+                  renderImportPreview();
+                  setStatus(error.message, "is-error");
+                }
+              });
+            }
+            const gitDetails = el(content, "details", "pnx-attach-ai pnx-git-collapsible");
+            const gitSummary = el(gitDetails, "summary", "pnx-attach-ai-summary");
+            const gitSumTitle = el(gitSummary, "span", "pnx-attach-adv-title");
+            el(gitSumTitle, "span", null, "\u9AD8\u7EA7\uFF1AGit \u7248\u672C\u540C\u6B65");
+            const gitStatePill = el(
+              gitSumTitle,
+              "span",
+              "pnx-attach-state",
+              report.git.status === "independent" ? "\u68C0\u67E5\u4E2D\u2026" : report.git.status === "none" ? "\u672A\u521D\u59CB\u5316" : report.git.status === "nested" ? "\u5D4C\u5957\u4ED3\u5E93" : "\u4E0D\u53EF\u7528"
+            );
+            icon(gitSummary, "chevron-right", "pnx-attach-chevron");
+            const versionSection = el(gitDetails, "div", "pnx-git-inner");
+            const renderSyncCard = async (fetched = false) => {
+              versionSection.empty();
+              if (report.git.status === "independent") {
+                const loadingRow = el(versionSection, "div", "pnx-attach-git");
+                const loadingMain = el(loadingRow, "div", "pnx-attach-git-main");
+                el(loadingMain, "div", "pnx-attach-git-title", "\u6B63\u5728\u67E5\u770B\u4ED3\u5E93\u72B6\u6001\u2026");
+                try {
+                  const preview = await service.syncPreview();
+                  if (!open) return;
+                  const details = typeof service.syncDetails === "function" ? await service.syncDetails(preview) : { remoteUrl: "", commits: [] };
+                  if (!open) return;
+                  versionSection.empty();
+                  const head = el(versionSection, "div", "pnx-sync-head");
+                  el(head, "h3", "pnx-attach-section-title", "\u7248\u672C\u4E0E\u540C\u6B65");
+                  const tools = el(head, "div", "pnx-sync-head-tools");
+                  const remoteReady = preview.remote && !preview.upstreamGone;
+                  if (remoteReady && typeof service.fetchRemote === "function") {
+                    button(tools, "\u68C0\u67E5\u8FDC\u7A0B", async () => {
+                      setStatus("\u6B63\u5728\u68C0\u67E5\u8FDC\u7A0B\u66F4\u65B0\u2026");
+                      await service.fetchRemote();
+                      setStatus("\u5DF2\u83B7\u53D6\u8FDC\u7A0B\u6700\u65B0\u72B6\u6001\u3002", "is-ok");
+                      await renderSyncCard(true);
+                    }, { cls: "pnx-sync-mini-btn", title: "\u4ECE\u8FDC\u7A0B\u4ED3\u5E93\u83B7\u53D6\u6700\u65B0\u5206\u652F\u72B6\u6001\uFF08\u4E0D\u6539\u52A8\u672C\u5730\u6587\u4EF6\uFF09" });
+                  }
+                  button(tools, "\u5237\u65B0\u72B6\u6001", async () => {
+                    setStatus("");
+                    await renderSyncCard(false);
+                  }, { cls: "pnx-sync-mini-btn", title: "\u91CD\u65B0\u626B\u63CF\u672C\u5730\u6587\u4EF6\u53D8\u66F4" });
+                  const syncBadge = preview.detached || preview.conflicted ? { text: "\u9700\u5904\u7406\u51B2\u7A81", cls: "is-warn" } : preview.behind > 0 ? { text: `\u843D\u540E ${preview.behind}`, cls: "is-warn" } : preview.changed > 0 || preview.ahead > 0 ? { text: `\u5F85\u540C\u6B65 \xB7 ${preview.changed || preview.ahead}`, cls: "is-accent" } : remoteReady ? { text: "\u5DF2\u540C\u6B65", cls: "is-ok" } : { text: "\u4EC5\u672C\u5730", cls: "" };
+                  gitStatePill.setText(syncBadge.text);
+                  gitStatePill.removeClass("is-ok");
+                  gitStatePill.removeClass("is-warn");
+                  gitStatePill.removeClass("is-accent");
+                  if (syncBadge.cls) gitStatePill.addClass(syncBadge.cls);
+                  const gitRow = el(versionSection, "div", "pnx-attach-git");
+                  const gitMain = el(gitRow, "div", "pnx-attach-git-main");
+                  const titleLine = el(gitMain, "div", "pnx-attach-git-title");
+                  icon(titleLine, "git-branch", "pnx-sync-branch-icon");
+                  el(titleLine, "span", null, preview.branch ? `${preview.branch} \u5206\u652F` : "git \u4ED3\u5E93");
+                  if (preview.unborn) el(titleLine, "span", "pnx-sync-tag", "\u5C1A\u672A\u63D0\u4EA4");
+                  const stateText = preview.upstreamGone ? "\u8FDC\u7A0B\u8DDF\u8E2A\u5206\u652F\u5DF2\u5220\u9664" : preview.remoteBlocked ? "\u8BF7\u5728 Git \u4E2D\u914D\u7F6E\u540C\u540D\u8DDF\u8E2A\u5206\u652F" : !preview.remote ? "\u4EC5\u672C\u5730 \xB7 \u6CA1\u6709\u8FDC\u7A0B\u4ED3\u5E93" : !preview.upstream ? `\u9996\u6B21\u63A8\u9001\u5230 ${preview.remote}` : `${fetched ? "\u5DF2\u68C0\u67E5\u8FDC\u7A0B" : "\u76F8\u5BF9\u4E0A\u6B21\u83B7\u53D6\u7684\u8FDC\u7A0B\u72B6\u6001"}\uFF0C\u9886\u5148 ${preview.ahead} \xB7 \u843D\u540E ${preview.behind}`;
+                  el(gitMain, "div", "pnx-attach-git-desc", stateText);
+                  const remoteBar = el(versionSection, "div", "pnx-sync-remote");
+                  const remoteInfo = el(remoteBar, "div", "pnx-sync-remote-info");
+                  icon(remoteInfo, preview.remote ? "cloud" : "cloud-off", "pnx-sync-remote-icon");
+                  el(
+                    remoteInfo,
+                    "span",
+                    "pnx-sync-remote-url",
+                    preview.remote ? `${preview.remote}${details.remoteUrl ? " \xB7 " + details.remoteUrl : ""}` : "\u672A\u914D\u7F6E\u8FDC\u7A0B\u4ED3\u5E93\uFF0C\u53EF\u7ED1\u5B9A GitHub / Gitee \u7B49\u4ED3\u5E93"
+                  );
+                  if (typeof service.setRemote === "function") {
+                    let remoteFormOpen = false;
+                    const remoteForm = el(versionSection, "div", "pnx-sync-remote-form");
+                    remoteForm.hide();
+                    const urlInput = el(remoteForm, "input", "pnx-attach-input");
+                    urlInput.setAttribute("type", "text");
+                    urlInput.setAttribute("aria-label", "\u8FDC\u7A0B\u4ED3\u5E93\u5730\u5740");
+                    urlInput.setAttribute("placeholder", "https://github.com/\u7528\u6237\u540D/\u4ED3\u5E93.git \u6216 git@...");
+                    urlInput.value = details.remoteUrl || "";
+                    const saveRemote = async () => {
+                      setStatus("\u6B63\u5728\u4FDD\u5B58\u8FDC\u7A0B\u4ED3\u5E93\u2026");
+                      const saved = await service.setRemote(urlInput.value);
+                      new Notice(`\u5DF2\u4FDD\u5B58\u8FDC\u7A0B\u4ED3\u5E93 ${saved.remote}`);
+                      setStatus(`\u5DF2\u5173\u8054\u8FDC\u7A0B\u4ED3\u5E93 ${saved.remote}\u3002`, "is-ok");
+                      await renderSyncCard(false);
+                    };
+                    const saveBtn = button(remoteForm, "\u4FDD\u5B58", saveRemote, { primary: true });
+                    urlInput.addEventListener("keydown", (event) => {
+                      var _a2;
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        (_a2 = saveBtn.click) == null ? void 0 : _a2.call(saveBtn);
+                      }
+                    });
+                    button(remoteForm, "\u53D6\u6D88", () => {
+                      remoteFormOpen = false;
+                      remoteForm.hide();
+                    });
+                    const toggleRemote = el(remoteBar, "button", "pnx-sync-mini-btn", preview.remote ? "\u4FEE\u6539\u8FDC\u7A0B" : "\u914D\u7F6E\u8FDC\u7A0B");
+                    toggleRemote.setAttribute("type", "button");
+                    toggleRemote.addEventListener("click", () => {
+                      remoteFormOpen = !remoteFormOpen;
+                      remoteForm.toggle(remoteFormOpen);
+                      if (remoteFormOpen) urlInput.focus();
+                    });
+                  }
+                  if (preview.detached || preview.conflicted) {
+                    const alert = el(versionSection, "div", "pnx-sync-alert");
+                    icon(alert, "triangle-alert", "pnx-sync-alert-icon");
+                    const alertBody = el(alert, "div", "pnx-sync-alert-body");
+                    el(alertBody, "b", null, preview.inProgress ? `\u68C0\u6D4B\u5230\u672A\u5B8C\u6210\u7684 ${preview.inProgress} \u64CD\u4F5C` : preview.detached ? "\u5F53\u524D\u5904\u4E8E\u6E38\u79BB\u5206\u652F\u72B6\u6001" : "\u5B58\u5728\u672A\u89E3\u51B3\u7684 Git \u51B2\u7A81");
+                    el(alertBody, "p", null, "\u8BF7\u5148\u5207\u6362\u5230\u5206\u652F\u5E76\u89E3\u51B3 Git \u51B2\u7A81\uFF0C\u518D\u540C\u6B65\u8BBA\u6587\u5E93\u3002");
+                    return;
+                  }
+                  let msgInput = null;
+                  if (!preview.files.length) {
+                    el(versionSection, "p", "pnx-sync-clean", "\u672C\u5730\u6CA1\u6709\u5F85\u63D0\u4EA4\u6587\u4EF6");
+                  } else {
+                    const adds = preview.files.filter((f) => /[?A]/.test(f.status)).length;
+                    const dels = preview.files.filter((f) => f.status.includes("D")).length;
+                    const mods = preview.files.length - adds - dels;
+                    const changes = el(versionSection, "details", "pnx-attach-changes");
+                    if (preview.files.length <= 6) changes.setAttribute("open", "");
+                    const summary = el(changes, "summary", "pnx-attach-ai-summary");
+                    el(summary, "span", "pnx-sync-changes-title", `${preview.changed} \u4E2A\u6587\u4EF6\u5F85\u63D0\u4EA4`);
+                    const breakdown = el(summary, "span", "pnx-sync-breakdown");
+                    if (adds) el(breakdown, "span", "pnx-sync-badge is-add", `+${adds}`);
+                    if (mods) el(breakdown, "span", "pnx-sync-badge is-mod", `~${mods}`);
+                    if (dels) el(breakdown, "span", "pnx-sync-badge is-del", `-${dels}`);
+                    icon(summary, "chevron-right", "pnx-attach-chevron");
+                    const list = el(changes, "ul", "pnx-attach-issues");
+                    for (const file of preview.files) {
+                      const row = el(list, "li", "pnx-attach-change");
+                      const isDel = file.status.includes("D");
+                      const isAdd = !isDel && /[?A]/.test(file.status);
+                      const action = isDel ? "\u5220\u9664" : isAdd ? "\u65B0\u589E" : "\u4FEE\u6539";
+                      const tone = isDel ? "is-del" : isAdd ? "is-add" : "is-mod";
+                      el(row, "span", `pnx-attach-change-type ${tone}`, action);
+                      el(row, "span", "pnx-attach-change-path", file.path);
+                    }
+                    el(changes, "p", "pnx-attach-ai-hint", "\u63D0\u4EA4\u8303\u56F4\u4E3A\u6E05\u5355\u4E2D\u7684 Markdown\u3001\u8BBA\u6587\u5E93 schema \u4E0E\u5FFD\u7565\u89C4\u5219\u3002");
+                    const msgRow = el(versionSection, "div", "pnx-sync-msg-row");
+                    msgInput = el(msgRow, "input", "pnx-attach-input");
+                    msgInput.setAttribute("type", "text");
+                    msgInput.setAttribute("aria-label", "\u63D0\u4EA4\u8BF4\u660E");
+                    msgInput.setAttribute("placeholder", `\u63D0\u4EA4\u8BF4\u660E\uFF08\u53EF\u9009\uFF0C\u7559\u7A7A\u4E3A\u300C\u540C\u6B65\u8BBA\u6587\u5E93\uFF1A${preview.changed} \u4E2A\u6587\u4EF6\u300D\uFF09`);
+                  }
+                  if (details.commits.length) {
+                    const history = el(versionSection, "details", "pnx-sync-history");
+                    const hSummary = el(history, "summary", "pnx-attach-ai-summary");
+                    el(hSummary, "span", null, `\u6700\u8FD1\u63D0\u4EA4\uFF08${details.commits.length}\uFF09`);
+                    icon(hSummary, "chevron-right", "pnx-attach-chevron");
+                    const hList = el(history, "ul", "pnx-sync-commits");
+                    for (const c of details.commits) {
+                      const li = el(hList, "li", "pnx-sync-commit");
+                      el(li, "span", "pnx-sync-commit-hash", c.hash);
+                      el(li, "span", "pnx-sync-commit-msg", c.message);
+                      el(li, "span", "pnx-sync-commit-date", c.date);
+                    }
+                  }
+                  if (!preview.changed && !remoteReady) return;
+                  const performSync = async (uploadOnly) => {
+                    setStatus(uploadOnly ? "\u6B63\u5728\u4E0A\u4F20\u5230\u8FDC\u7A0B\u2026" : remoteReady ? "\u6B63\u5728\u63D0\u4EA4\u5E76\u540C\u6B65\u2026" : "\u6B63\u5728\u63D0\u4EA4\u5230\u672C\u5730\u2026");
+                    const message = msgInput ? msgInput.value.trim() : "";
+                    const result = await service.syncLibrary({ message, expected: preview, uploadOnly });
+                    const outcome = result.pushed ? uploadOnly ? "\u4E0A\u4F20\u5B8C\u6210" : "\u540C\u6B65\u5B8C\u6210" : "\u5DF2\u63D0\u4EA4\u5230\u672C\u5730";
+                    paperSearch(this).invalidate();
+                    if (result.pulled) {
+                      try {
+                        await this.refreshBrowseViews();
+                      } catch (_) {
+                      }
+                    }
+                    new Notice(outcome + (result.committed ? ` \xB7 ${result.changed} \u4E2A\u6587\u4EF6` : ""));
+                    setStatus(outcome + (result.committed ? `\uFF0C\u5DF2\u63D0\u4EA4 ${result.changed} \u4E2A\u6587\u4EF6\u3002` : "\uFF0C\u5F53\u524D\u5DF2\u662F\u6700\u65B0\u72B6\u6001\u3002"), "is-ok");
+                    if (open) await renderSyncCard(false);
+                  };
+                  const gitActs = el(versionSection, "div", "pnx-attach-section-actions");
+                  if (remoteReady) {
+                    el(versionSection, "p", "pnx-attach-ai-hint", "\u540C\u6B65\u4F1A\u63D0\u4EA4\u3001\u62C9\u53D6\u5E76\u63A8\u9001\u3002\u4E0A\u4F20\u53EA\u63D0\u4EA4\u5E76\u63A8\u9001\u672C\u5730\u6539\u52A8\u3002");
+                    button(gitActs, "\u4E0A\u4F20", () => performSync(true), { title: "\u4EC5\u63D0\u4EA4\u5E76\u63A8\u9001\u672C\u5730\u6539\u52A8\uFF0C\u4E0D\u62C9\u53D6\u8FDC\u7A0B" });
+                    button(gitActs, "\u540C\u6B65", () => performSync(false), { primary: true, title: "\u63D0\u4EA4\u672C\u5730\u6539\u52A8\u3001\u62C9\u53D6\u8FDC\u7A0B\u66F4\u65B0\u5E76\u63A8\u9001" });
+                  } else if (preview.changed) {
+                    button(gitActs, "\u63D0\u4EA4\u5230\u672C\u5730", () => performSync(false), { primary: true });
+                  }
+                } catch (error) {
+                  if (!open) return;
+                  versionSection.empty();
+                  gitStatePill.setText("\u8BFB\u53D6\u5931\u8D25");
+                  gitStatePill.addClass("is-warn");
+                  const alert = el(versionSection, "div", "pnx-sync-alert");
+                  icon(alert, "triangle-alert", "pnx-sync-alert-icon");
+                  const alertBody = el(alert, "div", "pnx-sync-alert-body");
+                  el(alertBody, "b", null, "\u65E0\u6CD5\u8BFB\u53D6 git \u72B6\u6001");
+                  el(alertBody, "p", null, error.message);
+                }
+              } else if (report.git.status === "none") {
+                const gitRow = el(versionSection, "div", "pnx-attach-git");
+                const gitMain = el(gitRow, "div", "pnx-attach-git-main");
+                el(gitMain, "div", "pnx-attach-git-title", "\u8FD8\u6CA1\u6709\u7248\u672C\u8BB0\u5F55");
+                el(gitMain, "div", "pnx-attach-git-desc", "\u9002\u5408\u5E0C\u671B\u7528 git diff \u5BA1\u9605 AI \u6539\u52A8\u7684\u8FDB\u9636\u7528\u6237\u3002\u9996\u6B21\u63D0\u4EA4\u6536\u5F55 Markdown\u3001\u8BBA\u6587\u5E93 schema \u4E0E\u5FFD\u7565\u89C4\u5219\u3002PDF \u53EF\u7528\u6587\u4EF6\u540C\u6B65\u5DE5\u5177\u7BA1\u7406\u3002");
+                button(gitRow, "\u521D\u59CB\u5316 git \u4ED3\u5E93", async () => {
+                  setStatus("\u6B63\u5728\u521D\u59CB\u5316 git \u4ED3\u5E93\u2026");
+                  const state = await service.initGit();
+                  new Notice("\u5DF2\u521D\u59CB\u5316 git \u4ED3\u5E93\u5E76\u63D0\u4EA4\u521D\u59CB\u7248\u672C\u3002");
+                  if (state.status === "nested") new Notice("\u8BBA\u6587\u5E93\u4F4D\u4E8E\u53E6\u4E00\u4E2A\u4ED3\u5E93\u5185\uFF0C\u5EFA\u8BAE\u4E4B\u540E\u8FC1\u5230\u72EC\u7ACB\u76EE\u5F55\u3002");
+                  setStatus("\u5DF2\u521D\u59CB\u5316 git \u4ED3\u5E93\uFF0C\u73B0\u5728\u53EF\u4EE5\u914D\u7F6E\u8FDC\u7A0B\u4ED3\u5E93\u8FDB\u884C\u540C\u6B65\u3002", "is-ok");
+                  await renderAll(true);
+                }, { primary: true });
+              } else if (report.git.status === "nested") {
+                const gitRow = el(versionSection, "div", "pnx-attach-git");
+                const gitMain = el(gitRow, "div", "pnx-attach-git-main");
+                el(gitMain, "div", "pnx-attach-git-title", "\u4F4D\u4E8E\u53E6\u4E00\u4E2A\u9879\u76EE\u4ED3\u5E93\u5185");
+                el(gitMain, "div", "pnx-attach-git-desc", "\u5982\u9700\u4F7F\u7528 Git \u7248\u672C\u540C\u6B65\uFF0C\u8BF7\u5728 Obsidian \u4E2D\u6253\u5F00\u72EC\u7ACB\u76EE\u5F55\u4F5C\u4E3A\u8BBA\u6587\u5E93\uFF1B\u65E5\u5E38\u5907\u4EFD\u53EF\u76F4\u63A5\u7528\u4E0A\u65B9\u300C\u5BFC\u51FA\u5927\u5305\u300D\u3002");
+                el(gitMain, "div", "pnx-attach-path", report.git.root);
+              } else {
+                const gitRow = el(versionSection, "div", "pnx-attach-git");
+                const gitMain = el(gitRow, "div", "pnx-attach-git-main");
+                el(gitMain, "div", "pnx-attach-git-title", "\u65E0\u6CD5\u68C0\u67E5 git");
+                el(gitMain, "div", "pnx-attach-git-desc", "\u8BFB\u53D6\u4E0D\u5230\u672C\u5730\u8DEF\u5F84\u3002");
+              }
+            };
+            const issueCount = report.missingPdf.length + report.dangling.length + report.unsupported.length + report.basenameCollisions + report.plan.length + report.blockers.length;
+            const advanced = el(content, "details", "pnx-attach-ai");
+            if (report.plan.length > 0) advanced.setAttribute("open", "");
+            const advSummary = el(advanced, "summary", "pnx-attach-ai-summary");
+            const advTitle = el(advSummary, "span", "pnx-attach-adv-title");
+            el(advTitle, "span", null, "\u8BBA\u6587\u5E93\u68C0\u67E5\u4E0E\u8BBE\u7F6E");
+            el(
+              advTitle,
+              "span",
+              "pnx-attach-state" + (issueCount ? " is-warn" : " is-ok"),
+              issueCount ? `${issueCount} \u9879\u5F85\u5173\u6CE8` : "\u72B6\u6001\u826F\u597D"
+            );
+            icon(advSummary, "chevron-right", "pnx-attach-chevron");
+            const checks = el(advanced, "ul", "pnx-attach-checks");
+            const check = (label, ok, value, items = [], expanded = false) => {
+              const item = el(checks, "li", "pnx-attach-check" + (ok ? "" : " is-warn"));
+              const box = items.length ? el(item, "details") : el(item, "div");
+              const summary = el(box, items.length ? "summary" : "div", "pnx-attach-check-line");
+              icon(summary, ok ? "circle-check" : "triangle-alert", "pnx-attach-check-icon");
+              el(summary, "span", "pnx-attach-check-label", label);
+              el(summary, "span", "pnx-attach-check-value", value);
+              if (!items.length) return;
+              if (expanded) box.setAttribute("open", "");
+              icon(summary, "chevron-right", "pnx-attach-chevron");
+              const list = el(box, "ul", "pnx-attach-issues");
+              for (const text of items) el(list, "li", null, text);
+            };
+            const count = (n, unit) => n ? `${n} ${unit}` : "";
+            check("\u8BBA\u6587", true, `${report.paperCount} \u7BC7`);
+            check(
+              "PDF \u539F\u6587",
+              !report.missingPdf.length,
+              report.missingPdf.length ? count(report.missingPdf.length, "\u4EFD\u672A\u5173\u8054") : `${report.pdfCount} \u4EFD\u5DF2\u5173\u8054`,
+              report.missingPdf.map(({ path, reference }) => reference ? `${path} \u2192 ${reference}` : path)
+            );
+            check("\u8BBA\u6587\u5173\u7CFB", !report.dangling.length, report.dangling.length ? count(report.dangling.length, "\u6761\u65E0\u6CD5\u89E3\u6790") : "\u5168\u90E8\u6709\u6548", report.dangling);
+            check(
+              "\u76EE\u5F55\u7ED3\u6784",
+              !report.unsupported.length && !report.basenameCollisions,
+              count(report.unsupported.length, "\u7BC7\u4E0D\u7B26\u5408") + (report.basenameCollisions && report.unsupported.length ? "\uFF0C" : "") + (report.basenameCollisions ? `${report.basenameCollisions} \u5904\u91CD\u540D` : "") || "\u7B26\u5408\u89C4\u8303",
+              [...report.unsupported, ...report.basenameCollisions ? [`${report.basenameCollisions} \u5904\u7B14\u8BB0\u91CD\u540D\uFF0C\u5173\u7CFB\u76EE\u6807\u548C\u81EA\u52A8\u94FE\u63A5\u53EF\u80FD\u6307\u5411\u9519\u8BEF\u7684\u7B14\u8BB0`] : []]
+            );
+            check(
+              "\u7D22\u5F15",
+              !report.plan.length && !report.blockers.length,
+              count(report.plan.length, "\u4E2A\u7F3A\u5931") + (report.plan.length && report.blockers.length ? "\uFF0C" : "") + (report.blockers.length ? `${report.blockers.length} \u4E2A\u65E0\u6CD5\u8865\u5EFA` : "") || "\u9F50\u5168",
+              [...report.plan.map((item) => item.path), ...report.blockers.map((path) => `${path}\uFF08\u5DF2\u6709\u540C\u540D\u6216\u540C\u8DEF\u5F84\u7684\u6587\u4EF6\uFF0C\u5DF2\u8DF3\u8FC7\uFF09`)],
+              true
+            );
+            let rootSelect;
+            if (report.roots.length) {
+              const row = el(advanced, "div", "pnx-attach-row");
+              el(row, "span", "pnx-attach-row-label", "\u56FE\u8C31\u6839\u7D22\u5F15");
+              rootSelect = el(row, "select", "pnx-attach-select", "");
+              rootSelect.setAttribute("aria-label", "\u56FE\u8C31\u6839\u7D22\u5F15");
+              rootSelect.createEl("option", { text: "\u6682\u4E0D\u9009\u62E9", attr: { value: "" } });
+              for (const root of report.roots) rootSelect.createEl("option", { text: root.path, attr: { value: root.path } });
+              rootSelect.value = report.selectedRoot;
+            }
+            if (report.agentSupported && report.vaultPath) {
+              const ai = el(advanced, "details", "pnx-attach-ai pnx-attach-ai-nested");
+              const aiSummary = el(ai, "summary", "pnx-attach-ai-summary");
+              el(aiSummary, "span", null, "\u8BA9 AI \u628A\u8BBA\u6587\u5F55\u8FDB\u8FD9\u5EA7\u5E93");
+              icon(aiSummary, "chevron-right", "pnx-attach-chevron");
+              el(ai, "p", "pnx-attach-ai-hint", "\u590D\u5236\u4E00\u6BB5\u6307\u4EE4\uFF0C\u544A\u8BC9 AI \u8FD9\u5EA7\u5E93\u7684\u4F4D\u7F6E\u3002");
+              const row = el(ai, "div", "pnx-attach-ai-row");
+              const repo = el(row, "input", "pnx-attach-input", "");
+              repo.setAttribute("type", "text");
+              repo.setAttribute("placeholder", "Pinakes \u6E90\u7801\u4ED3\u5E93\u7684\u8DEF\u5F84");
+              repo.setAttribute("aria-label", "Pinakes \u6E90\u7801\u4ED3\u5E93\u7EDD\u5BF9\u8DEF\u5F84");
+              button(row, "\u590D\u5236\u6307\u4EE4", async () => {
+                await navigator.clipboard.writeText(service.attachmentIngestPrompt(repo.value, report));
+                setStatus("\u6307\u4EE4\u5DF2\u590D\u5236\u3002\u586B\u5165\u8BBA\u6587\u6807\u9898\u3001\u94FE\u63A5\u6216 PDF \u8DEF\u5F84\u540E\u4EA4\u7ED9 AI\u3002", "is-ok");
+              });
+            }
+            let attaching = false;
+            const enter = async (indexes = null) => {
+              var _a2, _b;
+              if (attaching) return;
+              attaching = true;
+              let result;
+              try {
+                result = await service.confirmAttachment({ rootNote: (rootSelect == null ? void 0 : rootSelect.value) || "", indexes });
+              } finally {
+                attaching = false;
+              }
+              if (!open) return;
+              nativeClose();
+              if (result.created.length) new Notice(`\u5DF2\u65B0\u5EFA ${result.created.length} \u4E2A\u7D22\u5F15\uFF0C\u539F\u6709\u7B14\u8BB0\u672A\u6539\u52A8\u3002`);
+              await this.activateLibrary("papers");
+              for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) await ((_b = (_a2 = leaf.view).reindexAndRender) == null ? void 0 : _b.call(_a2));
+            };
+            const advActions = el(advanced, "div", "pnx-attach-section-actions");
+            button(advActions, "\u91CD\u65B0\u68C0\u67E5", () => renderAll(false));
+            if (report.plan.length) button(advActions, `\u8865\u5EFA ${report.plan.length} \u4E2A\u7D22\u5F15\u5E76\u6253\u5F00`, () => enter(report.plan), { primary: true });
+            button(advActions, "\u6253\u5F00\u8BBA\u6587\u5E93", () => enter());
+            closeButton(footerActions, false);
+            await renderSyncCard(false);
+          } catch (error) {
+            if (!open) return;
+            header.empty();
+            header.removeClass("pnx-attach-loading");
+            setStatus(`\u68C0\u67E5\u672A\u5B8C\u6210\uFF1A${error.message}`, "is-error");
+            closeButton(footerActions, false);
+          }
+        };
+        await renderAll(false);
+      };
+      modal.open();
+      return modal;
     }
     async openDeletePaper(notePath, onDeleted = null) {
       const file = this.app.vault.getAbstractFileByPath(notePath);

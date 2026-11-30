@@ -2,5 +2,6 @@
   "enabledCssSnippets": [
     "pdf-reader",
     "media-size"
-  ]
+  ],
+  "showRibbon": true
 }
