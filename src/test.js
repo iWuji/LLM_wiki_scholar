@@ -79,9 +79,11 @@ console.log("\n== Schema：kind 推断与容器小节（单一真源）==");
     ["papers/_unfiled/【索引】_unfiled.md", "partition"],
     ["papers/llm4rec-02-模型与架构/【2026】oneranker/【2026】oneranker.md", "paper"],
     ["deep-research/【索引】深度调研专题总览.md", "topic_library"],
+    ["deep-research/sub/【索引】子专题包.md", "topic_package"],
     ["deep-research/gr-taxonomy/【Deep Research】生成式推荐分类体系调研.md", "topic"],
     ["ideas/【索引】Ideas.md", "idea_library"],
     ["ideas/anchorgr/【索引】AnchorGR 方案包.md", "idea_package"],
+    ["ideas/a/b/【索引】嵌套方案包.md", "idea_package"],
     ["ideas/anchorgr/【idea】AnchorGR.md", "idea"],
   ];
   const wrong = cases.filter(([p, k]) => data.kindOfPath(sc, p) !== k);
@@ -163,17 +165,33 @@ if (FULL_VAULT) {
     dDeeprec && dDeeprec.parent);
 }
 
-// 七分类的方向都在,且每个方向都挂在它的域下
+// 六分类的方向都在,且每个方向都挂在它的域下
 const DIRECTIONS = [
   "llm4rec-01-表示与Tokenization", "llm4rec-02-模型与架构", "llm4rec-03-训练目标与偏好对齐",
-  "llm4rec-04-用户理解与行为建模", "llm4rec-05-Reasoning推理", "llm4rec-06-Agentic智能体",
+  "llm4rec-04-用户理解与行为建模", "llm4rec-05-Reasoning推理",
   "llm4rec-07-数据部署与评测",
 ];
 if (FULL_VAULT) {
-  check("七分类方向齐全", DIRECTIONS.every((d) => index.byBasename.has("【索引】" + d)),
+  check("六分类方向齐全", DIRECTIONS.every((d) => index.byBasename.has("【索引】" + d)),
     DIRECTIONS.filter((d) => !index.byBasename.has("【索引】" + d)).join(", "));
-  check("七个方向的 parent 都是 llm4rec 域",
+  check("六个方向的 parent 都是 llm4rec 域",
     DIRECTIONS.every((d) => index.byBasename.get("【索引】" + d).parent === "papers/【索引】llm4rec.md"));
+
+  const AGENTICREC_DIRECTIONS = [
+    "llm4rec-06-Agentic智能体",
+    "agenticrec-01-研发闭环与自迭代",
+    "agenticrec-02-模型与数据级RSI",
+  ];
+  const agenticrec = index.byBasename.get("【索引】agenticrec");
+  check("agenticrec 域存在且挂在 papers 容器下",
+    !!agenticrec && agenticrec.parent === "papers/【索引】papers.md",
+    agenticrec && agenticrec.parent);
+  check("agenticrec 方向齐全且 parent 都是 agenticrec 域",
+    AGENTICREC_DIRECTIONS.every((d) => {
+      const node = index.byBasename.get("【索引】" + d);
+      return node && node.parent === "papers/【索引】agenticrec.md";
+    }),
+    AGENTICREC_DIRECTIONS.filter((d) => index.byBasename.get("【索引】" + d)?.parent !== "papers/【索引】agenticrec.md").join(", "));
 }
 
 // 全部论文笔记都应挂在某个方向索引下
@@ -1475,6 +1493,56 @@ console.log("\n== 刷一刷：优先级、随机与安全写回 ==");
   check("提取后的Markdown字节完整保留：列表/引用/表格/公式/图片/链接/代码", richSnapshot.overview ===
     rich.slice(rich.indexOf("\n", rich.indexOf("## 整体综述")) + 1, rich.indexOf("## Notes")) &&
     richSnapshot.notes.includes("**我的判断**：核对 $x_t$。"));
+}
+
+console.log("\n== deep-research & ideas 任意多层树与 parent 字段 ==");
+{
+  const rec = (path, fm, body = "") => ({
+    path,
+    basename: path.split("/").pop().replace(/\.md$/, ""),
+    content: fm ? `---\n${fm}\n---\n${body}` : body,
+  });
+  const idx = data.buildWikiIndex([
+    rec("【索引】研究总览.md", 'title: "【索引】研究总览"', "## 大类别\n- [[【索引】深度调研专题总览]]\n- [[【索引】Ideas]]\n"),
+    rec("deep-research/【索引】深度调研专题总览.md", 'title: "【索引】深度调研专题总览"'),
+    rec("deep-research/root-topic/【Deep Research】总专题.md", 'title: "【Deep Research】总专题"'),
+    rec("deep-research/root-topic/sub-pkg/【索引】子专题包.md", 'title: "【索引】子专题包"\nparent: "[[【Deep Research】总专题]]"'),
+    rec("deep-research/root-topic/sub-pkg/leaf/【Deep Research】叶子调研.md", 'title: "【Deep Research】叶子调研"\nparent: "[[【索引】子专题包]]"'),
+    rec("ideas/【索引】Ideas.md", 'title: "【索引】Ideas"'),
+    rec("ideas/【idea】根想法.md", 'kind: idea\ntitle: "【idea】根想法"\nstage: 待做'),
+    rec("ideas/pkg-a/【索引】实验包.md", 'kind: idea_package\ntitle: "【索引】实验包"\nparent: "[[【idea】根想法]]"'),
+    rec("ideas/pkg-a/【idea】子实验.md", 'kind: idea\ntitle: "【idea】子实验"\nparent: "[[【索引】实验包]]"\nstage: 在做'),
+    rec("ideas/cycle-a/【idea】成环A.md", 'kind: idea\ntitle: "【idea】成环A"\nparent: "[[【idea】成环B]]"\nstage: 待做'),
+    rec("ideas/cycle-b/【idea】成环B.md", 'kind: idea\ntitle: "【idea】成环B"\nparent: "[[【idea】成环A]]"\nstage: 待做'),
+  ], { schema: realSchema || data.DEFAULT_SCHEMA });
+
+  const rootTopic = idx.byBasename.get("【Deep Research】总专题");
+  const subPkg = idx.byBasename.get("【索引】子专题包");
+  const leafTopic = idx.byBasename.get("【Deep Research】叶子调研");
+  check("topic 下挂子包与叶子不被 default_depth:self 剪掉",
+    subPkg && subPkg.parent === rootTopic.path &&
+    leafTopic && leafTopic.parent === subPkg.path &&
+    rootTopic.descCount === 2);
+
+  const rootIdea = idx.byBasename.get("【idea】根想法");
+  const expPkg = idx.byBasename.get("【索引】实验包");
+  const childIdea = idx.byBasename.get("【idea】子实验");
+  check("idea 通过 parent 跨目录挂载多层方案包与子想法",
+    expPkg && expPkg.parent === rootIdea.path &&
+    childIdea && childIdea.parent === expPkg.path &&
+    rootIdea.descCount === 2);
+
+  check("有子节点的 topic/idea 视为容器节点，独立叶子仍为非容器",
+    data.isContainerNode(rootIdea, realSchema || data.DEFAULT_SCHEMA) === true &&
+    data.isContainerNode(childIdea, realSchema || data.DEFAULT_SCHEMA) === false);
+
+  const cycA = idx.byBasename.get("【idea】成环A");
+  const cycB = idx.byBasename.get("【idea】成环B");
+  let depthSafe = true;
+  for (let cur = cycA, steps = 0; cur; cur = cur.parent ? idx.nodes.get(cur.parent) : null) {
+    if (++steps > 20) { depthSafe = false; break; }
+  }
+  check("parent 互指不会在树里成环", depthSafe && !(cycA.parent === cycB.path && cycB.parent === cycA.path));
 }
 
 console.log(failed ? `\n${failed} 项失败` : "\n全部通过");

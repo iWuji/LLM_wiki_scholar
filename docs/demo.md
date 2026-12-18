@@ -1,5 +1,9 @@
 # 实际操作演示
 
+[观看新版界面演示（24 秒）](pinakes-workflow-tour.mp4)。画面取自桌面版 Obsidian 的独立测试库，依次展示研究首页、无 PDF 添加、方向筛选、随记编辑、关系图谱和知识库迁移预览。
+
+下方是较早的完整操作演示，使用公开论文作示例。
+
 ![Pinakes 研究首页、AI 录入、论文卡片、关系图谱、论文归档与单包迁移演示](pinakes-demo-v2.gif)
 
 [观看高清 MP4](pinakes-demo.mp4) · [完整使用指南](guide.md) · [English walkthrough](#english-walkthrough)

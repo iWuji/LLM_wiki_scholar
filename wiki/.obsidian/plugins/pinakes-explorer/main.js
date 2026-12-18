@@ -39,7 +39,9 @@ var require_entity_labels = __commonJS({
       const stock = Object.hasOwn(STOCK_LABELS, kind) ? STOCK_LABELS[kind] : null;
       const key = title.toLowerCase();
       if (stock && Object.hasOwn(stock, key)) return stock[key];
-      if (kind === "idea_package" && INDEX_PREFIX.test(original)) return title.replace(/\s+方案包$/u, "") || title;
+      if (kind === "idea_package" || kind === "topic_package") {
+        return (INDEX_PREFIX.test(original) ? title.replace(/\s+(?:方案包|专题包)$/u, "") : title) || title;
+      }
       if (kind !== "direction" || !INDEX_PREFIX.test(original)) return title;
       const fileOrder = basename.match(ORDERED_NAME);
       const titleOrder = title.match(ORDERED_NAME);
@@ -895,6 +897,7 @@ var require_library_bundle = __commonJS({
       if (!includeBinary) return false;
       return /^(?:papers|deep-research|ideas|assets)\//.test(clean);
     }
+    var RESEARCH_SCOPE = "Deep Research\uFF08deep-research/\uFF09\u53EA\u5199\u516C\u5F00\u6587\u732E\u3001\u901A\u7528\u5206\u6790\u548C\u5F00\u653E\u95EE\u9898\u3002\u4E13\u9898\u6B63\u6587\u3001\u6458\u8981\u3001\u56FE\u8868\u3001\u9644\u4EF6\u548C\u603B\u89C8\u5747\u4E0D\u63D0\u53CA\u6216\u94FE\u63A5\u81EA\u5DF1\u6216\u56E2\u961F\u7684\u5DE5\u4F5C\u3002\u4E1A\u52A1\u80CC\u666F\u3001\u5185\u90E8\u6570\u636E\u3001\u5DF2\u6709\u7ED3\u679C\u3001\u539F\u521B\u65B9\u6848\u4E0E\u5B9E\u9A8C\u8BA1\u5212\u53EA\u653E\u5728 ideas/\u3002\u6DF7\u5408\u6750\u6599\u5206\u5F00\u5199\uFF0C\u7531\u60F3\u6CD5\u7B14\u8BB0\u94FE\u63A5\u4E0A\u6E38\u4E13\u9898\u3002";
     var SELF_CONTAINED_AI_GUIDE = `# Pinakes \u8BBA\u6587\u77E5\u8BC6\u5E93\u534F\u4F5C\u6307\u5357\uFF08\u81EA\u5305\u542B\u526F\u672C\uFF09
 
 \u672C\u6587\u4EF6\u968F Pinakes \u7814\u7A76\u5E93\u4E00\u8D77\u6253\u5305\uFF0C\u4F9B\u4EFB\u610F\u5177\u6709\u672C\u5730\u6587\u4EF6\u8BFB\u5199\u80FD\u529B\u7684 AI agent \u76F4\u63A5\u5728\u672C\u76EE\u5F55\u5F00\u5C55\u8BBA\u6587\u5F55\u5165\u3001\u6574\u7406\u4E0E\u8C03\u7814\uFF0C\u65E0\u9700\u989D\u5916\u4F9D\u8D56 Pinakes \u6E90\u7801\u4ED3\u5E93\u3002
@@ -938,6 +941,7 @@ contradicts: []        # \u53EF\u9009\uFF1A\u53EF\u6BD4\u6761\u4EF6\u4E0B\u76F8\
 3. \`## \u9605\u8BFB\u968F\u8BB0\`\uFF1A\u4EC5\u5B58\u653E\u7528\u6237\u4E2A\u4EBA\u7406\u89E3\u3001\u7591\u95EE\u4E0E\u542F\u53D1\uFF1B**AI \u5F55\u5165\u65F6\u4FDD\u7559\u7528\u6237\u5DF2\u6709\u968F\u8BB0\uFF0C\u4E0D\u64C5\u81EA\u675C\u64B0\u4E2A\u4EBA\u5224\u65AD**
 
 ## 3. \u534F\u4F5C\u539F\u5219
+- ${RESEARCH_SCOPE}
 - \u5F55\u5165\u65B0\u8BBA\u6587\u524D\u5148\u67E5\u91CD\uFF0C\u907F\u514D\u91CD\u590D\u5EFA\u6863\u3002
 - \u5173\u7CFB\u8FB9\uFF08\`extends\` / \`uses\` / \`competes\` / \`contradicts\`\uFF09\u5FC5\u987B\u57FA\u4E8E\u8BBA\u6587\u660E\u786E\u4F9D\u636E\uFF0C\u4E0D\u51ED\u731C\u6D4B\u4E71\u8FDE\u3002
 - \u4FEE\u6539\u5DF2\u6709\u7B14\u8BB0\u65F6\uFF0C\u52A1\u5FC5\u4FDD\u7559\u7528\u6237\u8BBE\u7F6E\u7684 \`reading\`\u3001\`importance\` \u4E0E \`## \u9605\u8BFB\u968F\u8BB0\` \u5185\u5BB9\u3002
@@ -957,6 +961,7 @@ contradicts: []        # \u53EF\u9009\uFF1A\u53EF\u6BD4\u6761\u4EF6\u4E0B\u76F8\
       createZipWriter,
       openZipReader,
       isPortableVaultPath,
+      RESEARCH_SCOPE,
       SELF_CONTAINED_AI_GUIDE,
       formatBytes
     };
@@ -1446,6 +1451,276 @@ var require_library_check_modal = __commonJS({
       });
     }
     module2.exports = { openLibraryCheck: openLibraryCheck2 };
+  }
+});
+
+// src/modals/research-note-modal.js
+var require_research_note_modal = __commonJS({
+  "src/modals/research-note-modal.js"(exports2, module2) {
+    "use strict";
+    var { openManagementDialog: openManagementDialog2 } = require_management_dialog();
+    function openResearchAction2(plugin, deps, service, entry, action) {
+      const { path, title, content: original, fm, kind } = entry;
+      const vault = plugin.app.vault;
+      const deleting = action === "delete";
+      const changed = "\u7B14\u8BB0\u5DF2\u66F4\u6539\uFF0C\u8BF7\u5173\u95ED\u5E76\u91CD\u65B0\u6253\u5F00\u3002";
+      const card = action === "card";
+      const eol = original.includes("\r\n") ? "\r\n" : "\n";
+      const parts = deps.splitFrontmatter(original);
+      const body = parts ? parts.tail : original;
+      const patch = (source, key, value) => {
+        if (!parts && /^---\r?\n/.test(original)) throw new Error("\u8BF7\u5728\u539F\u7B14\u8BB0\u4E2D\u68C0\u67E5\u5C5E\u6027\u533A\u3002");
+        return deps.patchScalarField(source || "---\n\n---\n", key, value).replace(/\r?\n/g, eol);
+      };
+      const header = original.slice(0, original.length - body.length);
+      const write = async (file, next, expected = original) => {
+        if (!file || vault.getAbstractFileByPath(path) !== file) throw new Error(changed);
+        await vault.process(file, (current) => {
+          if (current !== expected || file.path !== path) throw new Error(changed);
+          return next;
+        });
+      };
+      if (action === "archive") {
+        return write(vault.getAbstractFileByPath(path), patch(header, "archived", fm.archived ? entry.legacyArchive ? "false" : null : "true") + body).then(() => plugin.refreshBrowseViews());
+      }
+      const idea = kind === "idea";
+      const field = idea ? "stage" : "research_status";
+      const values = new Set(idea ? deps.stages.map((item) => item.key) : ["\u5F85\u8C03\u7814", "\u8C03\u7814\u4E2D", "\u5DF2\u5B8C\u6210"]);
+      const initialStage = fm[field] || values.values().next().value;
+      values.add(initialStage);
+      const statusOptions = { field, values, initialStage, label: idea ? "\u9636\u6BB5" : "\u72B6\u6001" };
+      if (card) return openResearchCard(plugin, deps, entry, statusOptions, write, patch);
+      return openManagementDialog2(plugin.app, deps, deleting ? "\u5220\u9664" : "\u7F16\u8F91", async (dialog) => {
+        const { content, footerActions, button, close, closeButton, el, isOpen } = dialog;
+        const file = vault.getAbstractFileByPath(path);
+        if (!file || await vault.read(file) !== original) throw new Error(changed);
+        if (!isOpen()) return;
+        const finish = async () => {
+          close();
+          await plugin.refreshBrowseViews().catch(console.warn);
+        };
+        closeButton();
+        if (deleting) {
+          el(content, "strong", null, `\u5C06\u300C${title}\u300D\u79FB\u5230\u56DE\u6536\u7AD9\uFF1F`);
+          el(content, "div", "pnx-research-path", path);
+          el(content, "div", null, "\u53EA\u79FB\u9664\u8FD9\u7BC7\u7B14\u8BB0\uFF0C\u4FDD\u7559\u9644\u4EF6\u548C\u540C\u76EE\u5F55\u7684\u5176\u4ED6\u6587\u4EF6\u3002");
+          button(footerActions, "\u79FB\u5230\u56DE\u6536\u7AD9", async () => {
+            await service.trashResearchNote(path, original);
+            await finish();
+          }, { cls: "mod-warning" });
+          return;
+        }
+        const name = content.createEl("input", { cls: "pnx-research-title", attr: { "aria-label": "\u6807\u9898", placeholder: "\u6807\u9898" } });
+        name.value = title;
+        const stage = renderStatus(content, statusOptions);
+        const editor = content.createEl("textarea", { cls: "pnx-research-body", attr: { "aria-label": "\u6B63\u6587", placeholder: "Markdown \u6B63\u6587" } });
+        editor.value = body;
+        const initialBody = editor.value;
+        button(footerActions, "\u4FDD\u5B58", async () => {
+          const nextTitle = name.value.trim();
+          if (!nextTitle) throw new Error("\u8BF7\u8F93\u5165\u6807\u9898\u3002");
+          const stageChanged = stage && stage.value !== initialStage;
+          if (nextTitle === title && !stageChanged && editor.value === initialBody) return close();
+          if (vault.getAbstractFileByPath(path) !== file) throw new Error(changed);
+          let nextHeader = header;
+          if (nextTitle !== title) nextHeader = patch(nextHeader, "title", "'" + nextTitle.replace(/'/g, "''") + "'");
+          if (stageChanged) nextHeader = patch(nextHeader, field, stage.value);
+          const nextBody = editor.value === initialBody ? body : editor.value.replace(/\r?\n/g, eol);
+          if (nextHeader && nextBody && !nextHeader.endsWith("\n")) nextHeader += eol;
+          await write(file, nextHeader + nextBody);
+          await finish();
+        }, { primary: true });
+        editor.focus();
+      });
+    }
+    function renderStatus(parent, { label, values, initialStage }) {
+      const row = parent.createEl("label", { cls: "pnx-research-bar" });
+      row.createSpan({ text: label });
+      const select = row.createEl("select", { attr: { "aria-label": label } });
+      for (const value of values) select.createEl("option", { text: value, attr: { value } });
+      select.value = initialStage;
+      return select;
+    }
+    function researchPreview(markdown) {
+      const limit = 650;
+      const text = markdown.replace(/^\s*# .+?(?:\r?\n|$)/, "").trim();
+      const blocks = text.split(/\r?\n[ \t]*\r?\n/);
+      const excerpt = blocks.slice(0, 3).join("\n\n");
+      if (excerpt.length <= limit) return blocks.length > 3 ? excerpt + "\n\n\u2026" : excerpt;
+      const bounded = excerpt.slice(0, limit);
+      const paragraphEnd = bounded.lastIndexOf("\n\n");
+      if (paragraphEnd >= limit / 2) return bounded.slice(0, paragraphEnd) + "\n\n\u2026";
+      return bounded.replace(/([。！？.!?])[^。！？.!?]{0,60}$/, "$1").trimEnd() + "\u2026";
+    }
+    function openResearchCard(plugin, deps, entry, statusOptions, write, patch) {
+      const { Modal, Component, MarkdownRenderer, styleModal, setIcon, animateContent, hasReadableSection: hasReadableSection2 } = deps;
+      const modal = new Modal(plugin.app);
+      styleModal(modal);
+      const vault = plugin.app.vault;
+      const { path, title, kind, direction, fm } = entry;
+      let renderer;
+      let closed = false;
+      let busy = false;
+      modal.onClose = () => {
+        closed = true;
+        if (renderer) plugin.removeChild(renderer);
+        modal.contentEl.empty();
+      };
+      modal.onOpen = async () => {
+        modal.modalEl.addClass("pnx-browse-modal");
+        const root = modal.contentEl;
+        root.addClass("pnx-browse");
+        const top = root.createDiv({ cls: "pnx-browse-top" });
+        const location = [kind === "idea" ? "\u7814\u7A76\u60F3\u6CD5" : "\u4E13\u9898\u7814\u7A76", direction].filter(Boolean);
+        top.createDiv({ cls: "pnx-browse-breadcrumb", text: location.join(" / ") });
+        const article = root.createEl("article", { cls: "pnx-browse-article", attr: { "aria-label": title } });
+        const heading = article.createEl("header", { cls: "pnx-browse-heading" });
+        heading.createEl("h3", { cls: "pnx-browse-title", text: title });
+        const controls = heading.createDiv({ cls: "pnx-paper-controls" });
+        const meta = controls.createDiv({ cls: "pnx-browse-meta" });
+        const stage = renderStatus(meta, statusOptions);
+        if (fm.archived) meta.createSpan({ cls: "pnx-pill-status is-muted", text: "\u5DF2\u5F52\u6863" });
+        const reader = article.createDiv({ cls: "pnx-browse-reader" });
+        const overview = reader.createEl("section", { cls: "pnx-browse-section" });
+        overview.createEl("h4", { cls: "pnx-browse-section-title", text: "\u6982\u89C8" });
+        const prose = overview.createDiv({ cls: "pnx-browse-prose markdown-rendered pnx-research-preview" });
+        const notes = reader.createEl("section", { cls: "pnx-browse-section pnx-browse-notes" });
+        const notesHeading = notes.createDiv({ cls: "pnx-section-heading" });
+        notesHeading.createEl("h4", { cls: "pnx-browse-section-title", text: "\u6211\u7684\u6279\u6CE8" });
+        const renderedNotes = notes.createDiv({ cls: "pnx-browse-prose markdown-rendered" });
+        const input = notes.createEl("textarea", {
+          cls: "pnx-browse-editor pnx-research-notes",
+          attr: { "aria-label": "\u6279\u6CE8", placeholder: "\u8BB0\u4E0B\u60F3\u6CD5\u6216\u4E0B\u4E00\u6B65\u2026", spellcheck: "false" }
+        });
+        const footer = root.createDiv({ cls: "pnx-browse-footer" });
+        const actions = footer.createDiv({ cls: "pnx-browse-actions" });
+        const primary = actions.createDiv({ cls: "pnx-paper-primary" });
+        const feedback = footer.createDiv({ cls: "pnx-browse-status", attr: { role: "status", "aria-live": "polite" } });
+        const button = (parent, label, icon, action) => {
+          const el = parent.createEl("button", { cls: "pnx-paper-action", attr: { type: "button", "aria-label": label } });
+          setIcon(el.createSpan({ cls: "pnx-paper-action-icon", attr: { "aria-hidden": "true" } }), icon);
+          el.createSpan({ text: label });
+          el.addEventListener("click", action);
+          return el;
+        };
+        let original = entry.content;
+        let base = deps.browseNoteSnapshot(original, true);
+        input.value = base.notes.replace(/^\r?\n|(?:\r?\n)+$/g, "");
+        let initialNotes = input.value;
+        let initialStage = statusOptions.initialStage;
+        const updateControls = () => {
+          const dirty = stage.value !== initialStage || input.value !== initialNotes;
+          stage.disabled = input.disabled = edit.disabled = busy;
+          open.disabled = busy;
+          save.disabled = busy || !dirty;
+        };
+        const run = async (action) => {
+          if (busy || closed) return;
+          busy = true;
+          feedback.setText("");
+          updateControls();
+          try {
+            await action();
+          } catch (error) {
+            if (!closed) feedback.setText(error.message);
+          } finally {
+            busy = false;
+            if (!closed) updateControls();
+          }
+        };
+        const toggleEditor = (value) => {
+          edit.toggle(!value);
+          cancel.toggle(value);
+          input.toggle(value);
+          renderedNotes.toggle(!value);
+        };
+        const edit = button(notesHeading, "\u7F16\u8F91\u6279\u6CE8", "pencil", () => {
+          toggleEditor(true);
+          input.focus();
+        });
+        const cancel = button(notesHeading, "\u53D6\u6D88\u7F16\u8F91", "undo-2", () => {
+          if (busy) return;
+          input.value = initialNotes;
+          toggleEditor(false);
+          edit.focus();
+          updateControls();
+        });
+        const open = button(primary, "\u6253\u5F00\u539F\u6587", "book-open", () => run(async () => {
+          await saveChanges();
+          await plugin.openPaperNote(vault.getAbstractFileByPath(path));
+          modal.close();
+        }));
+        open.addClass("pnx-paper-open");
+        const save = button(primary, "\u4FDD\u5B58", "save", () => run(async () => {
+          if (await saveChanges()) {
+            toggleEditor(false);
+            if (closed) return;
+            await renderContent();
+            if (!closed) {
+              feedback.setText("\u5DF2\u4FDD\u5B58");
+              animateContent(renderedNotes, { distance: 4, duration: 180 });
+            }
+          }
+        }));
+        save.addClass("mod-cta");
+        stage.addEventListener("change", updateControls);
+        input.addEventListener("input", updateControls);
+        async function saveChanges() {
+          var _a;
+          const notesChanged = input.value !== initialNotes;
+          const stageChanged = stage.value !== initialStage;
+          if (!notesChanged && !stageChanged) return false;
+          let next = original;
+          if (notesChanged) {
+            next = deps.patchBrowseNote(original, base, { overview: base.overview, notes: input.value }, true);
+            const saved = deps.browseNoteSnapshot(next, true);
+            if (((_a = saved.notesSection) == null ? void 0 : _a.ambiguous) || saved.notes.replace(/\r\n/g, "\n").trim() !== input.value.trim())
+              throw new Error("\u6279\u6CE8\u4E2D\u8BF7\u4F7F\u7528\u4E09\u7EA7\u6216\u66F4\u5C0F\u7684\u6807\u9898\u3002");
+          }
+          if (stageChanged) {
+            const parts = deps.splitFrontmatter(next);
+            const length = parts ? next.length - parts.tail.length : 0;
+            next = patch(next.slice(0, length), statusOptions.field, stage.value) + next.slice(length);
+          }
+          await write(vault.getAbstractFileByPath(path), next, original);
+          original = next;
+          base = deps.browseNoteSnapshot(next, true);
+          initialNotes = input.value;
+          initialStage = stage.value;
+          await plugin.refreshBrowseViews().catch(console.warn);
+          return true;
+        }
+        async function renderContent() {
+          var _a, _b;
+          if (renderer) plugin.removeChild(renderer);
+          const component = renderer = plugin.addChild(new Component());
+          const body = (_b = (_a = deps.splitFrontmatter(original)) == null ? void 0 : _a.tail) != null ? _b : original;
+          const offsets = original.length - body.length;
+          const excerpt = base.notesSection ? body.slice(0, base.notesSection.start - offsets) + body.slice(base.notesSection.end - offsets) : body;
+          const preview = researchPreview(base.overview || excerpt);
+          for (const [target, markdown, empty] of [
+            [prose, preview, "\u6682\u65E0\u6B63\u6587\u3002"],
+            [renderedNotes, base.notes, "\u8FD8\u6CA1\u6709\u6279\u6CE8\u3002"]
+          ]) {
+            if (closed) return;
+            target.empty();
+            if (hasReadableSection2(markdown)) await MarkdownRenderer.render(plugin.app, markdown, target, path, component);
+            else target.createEl("p", { cls: "pnx-browse-missing", text: empty });
+          }
+        }
+        toggleEditor(false);
+        await run(async () => {
+          const file = vault.getAbstractFileByPath(path);
+          if (!file || await vault.read(file) !== original) throw new Error("\u7B14\u8BB0\u5DF2\u66F4\u6539\uFF0C\u8BF7\u5173\u95ED\u5E76\u91CD\u65B0\u6253\u5F00\u3002");
+          if (closed) return;
+          await renderContent();
+          if (!closed) animateContent(heading);
+        });
+      };
+      modal.open();
+      return modal;
+    }
+    module2.exports = { openResearchAction: openResearchAction2 };
   }
 });
 
@@ -2751,6 +3026,451 @@ var require_home_view = __commonJS({
   }
 });
 
+// src/views/research-workspace.js
+var require_research_workspace = __commonJS({
+  "src/views/research-workspace.js"(exports2, module2) {
+    "use strict";
+    var { entityLabel: entityLabel2 } = require_entity_labels();
+    var { prepareSearchEntry, searchEntries, formatSearchEvidence } = require_paper_search();
+    function extractExcerpt(markdown, title, basename) {
+      const body = String(markdown || "").replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n)?/, "").replace(/<!--[\s\S]*?-->/g, "").trim();
+      const lines = body.split(/\r?\n/);
+      if (lines.length && /^#\s+/.test(lines[0])) {
+        const h1 = lines[0].replace(/^#\s+/, "").trim();
+        if (!title || h1 === title || h1 === basename || h1.replace(/^【[^】]+】\s*/, "") === title) lines.shift();
+      }
+      const blocks = lines.join("\n").trim().split(/\r?\n[ \t]*\r?\n/);
+      for (const block of blocks) {
+        const plain = block.replace(/^#{1,6}\s+/gm, "").replace(/^>\s*/gm, "").replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, target, alias) => alias || target).replace(/\[([^\]]+)\]\((?:<[^>]+>|[^)]+)\)/g, "$1").replace(/[*_`~]/g, "").replace(/\s+/g, " ").trim();
+        if (!plain || /^[-|:\s]+$/.test(plain)) continue;
+        return plain.length > 140 ? plain.slice(0, 140).trimEnd() + "\u2026" : plain;
+      }
+      return "";
+    }
+    function buildResearchData(mode, state, { parseFrontmatter: parseFrontmatter2, kindOfPath: kindOfPath2 }) {
+      var _a, _b, _c;
+      const isTopic = mode === "topic";
+      const allowedKinds = isTopic ? /* @__PURE__ */ new Set(["topic_package", "topic"]) : /* @__PURE__ */ new Set(["idea_package", "idea"]);
+      const leafKind = isTopic ? "topic" : "idea";
+      const pkgKind = isTopic ? "topic_package" : "idea_package";
+      const libKind = isTopic ? "topic_library" : "idea_library";
+      const nodes = ((_a = state == null ? void 0 : state.index) == null ? void 0 : _a.nodes) || /* @__PURE__ */ new Map();
+      const stopKinds = /* @__PURE__ */ new Set(["root", "topic_library", "idea_library"]);
+      const rawByPath = /* @__PURE__ */ new Map();
+      for (const r of (state == null ? void 0 : state.records) || []) {
+        const fm = parseFrontmatter2(r.content);
+        const node = nodes.get(r.path);
+        const kind = fm.kind || kindOfPath2(state.schema, r.path);
+        if (!allowedKinds.has(kind)) continue;
+        const legacyArchive = kind === leafKind && /\/archive\//i.test(r.path);
+        if (legacyArchive && fm.archived == null) fm.archived = true;
+        const title = entityLabel2({ kind, title: fm.title, basename: r.basename });
+        const excerpt = fm.summary || extractExcerpt(r.content, title, r.basename);
+        rawByPath.set(r.path, { ...r, fm, node, kind, title, legacyArchive, excerpt });
+      }
+      const byPath = /* @__PURE__ */ new Map();
+      for (const [path, rec] of rawByPath) {
+        const ancestors = /* @__PURE__ */ new Set();
+        const chain = [];
+        const seen = /* @__PURE__ */ new Set([path]);
+        const parentNode = nodes.get((_b = rec.node) == null ? void 0 : _b.parent);
+        for (let cur = parentNode; cur && !seen.has(cur.path) && !stopKinds.has(cur.kind); cur = cur.parent ? nodes.get(cur.parent) : null) {
+          seen.add(cur.path);
+          ancestors.add(cur.path);
+          const label = ((_c = rawByPath.get(cur.path)) == null ? void 0 : _c.title) || entityLabel2(cur);
+          chain.unshift({ path: cur.path, label });
+        }
+        const direction = chain.length === 1 && chain[0].label === rec.title ? "" : chain.map((c) => c.label).join(" / ");
+        byPath.set(path, prepareSearchEntry({ ...rec, ancestors, chain, direction }));
+      }
+      const allDocs = [...byPath.values()];
+      const entries = allDocs.filter((doc) => doc.kind === leafKind);
+      const libNode = [...nodes.values()].find((n) => n.kind === libKind) || null;
+      const allDirectChildren = (path) => {
+        const node = nodes.get(path);
+        const out = [];
+        for (const cp of (node == null ? void 0 : node.children) || []) {
+          const item = byPath.get(cp);
+          if (item) out.push(item);
+        }
+        return out;
+      };
+      const directChildren = (path) => allDirectChildren(path).filter((item) => !item.fm.archived);
+      const descendantCount = (path) => allDocs.filter((doc) => doc.ancestors.has(path)).length;
+      const subtreeCount = (path) => entries.filter((e) => e.path === path || e.ancestors.has(path)).length;
+      const hasActiveDescendant = (path) => allDocs.some((doc) => doc.ancestors.has(path) && !doc.fm.archived);
+      const rootItems = libNode ? (libNode.children || []).map((cp) => byPath.get(cp)).filter(Boolean) : allDocs.filter((doc) => doc.ancestors.size === 0);
+      const activeRoots = rootItems.filter((item) => item.kind === pkgKind || !item.fm.archived || hasActiveDescendant(item.path));
+      const archivedDocs = entries.filter((doc) => doc.fm.archived);
+      return {
+        mode,
+        isTopic,
+        leafKind,
+        pkgKind,
+        libKind,
+        byPath,
+        entries,
+        allDocs,
+        libNode,
+        activeRoots,
+        archivedDocs,
+        allDirectChildren,
+        directChildren,
+        descendantCount,
+        subtreeCount,
+        hasActiveDescendant
+      };
+    }
+    function statusBadgeInfo(item) {
+      if (item.kind === "topic_package" || item.kind === "idea_package") {
+        return { text: item.kind === "topic_package" ? "\u4E13\u9898\u5206\u7EC4" : "\u65B9\u6848\u5305", tone: "is-muted" };
+      }
+      const text = item.kind === "idea" ? item.fm.stage || "\u5F85\u505A" : item.fm.research_status || "\u5F85\u8C03\u7814";
+      const tone = text === "\u5DF2\u53D1\u8868" ? "is-strong" : text === "\u5DF2\u5B8C\u6210" || text === "\u5DF2\u6210\u7A3F" || text === "\u5DF2\u6295\u7A3F" ? "is-done" : text === "\u8C03\u7814\u4E2D" || text === "\u5728\u505A" ? "is-active" : "is-muted";
+      return { text, tone };
+    }
+    function renderResearchTree(container, data, {
+      currentScope,
+      domainFold,
+      archiveExpanded,
+      onSelect,
+      onToggleFold,
+      onToggleArchive,
+      onCreate,
+      mkBtn,
+      setIcon,
+      animateContent
+    }) {
+      const allLabel = data.isTopic ? "\u5168\u90E8\u4E13\u9898" : "\u5168\u90E8\u60F3\u6CD5";
+      const allRow = container.createDiv({ cls: "pnx-rw-row pnx-rw-root" });
+      allRow.createSpan({ cls: "pnx-rw-spacer", attr: { "aria-hidden": "true" } });
+      const allBtn = allRow.createEl("button", {
+        cls: "pnx-rw-node" + (!currentScope ? " is-on" : ""),
+        attr: { type: "button", title: allLabel, "aria-current": !currentScope ? "page" : "false" }
+      });
+      setIcon(allBtn.createSpan({ cls: "pnx-rw-icon", attr: { "aria-hidden": "true" } }), data.isTopic ? "book-open" : "lightbulb");
+      allBtn.createSpan({ cls: "pnx-rw-label", text: allLabel });
+      allBtn.createSpan({ cls: "pnx-direction-count", text: String(data.entries.length) });
+      allBtn.addEventListener("click", () => onSelect(""));
+      const heading = container.createDiv({ cls: "pnx-library-tree-heading" });
+      heading.createSpan({ text: data.isTopic ? "\u4E13\u9898\u76EE\u5F55" : "\u60F3\u6CD5\u76EE\u5F55" });
+      mkBtn(heading, "plus", data.isTopic ? "\u65B0\u5EFA\u4E13\u9898" : "\u8BB0\u5F55\u60F3\u6CD5", () => onCreate(""));
+      const renderNode = (item, parentEl, visited = /* @__PURE__ */ new Set()) => {
+        if (!item || visited.has(item.path)) return;
+        visited.add(item.path);
+        const kids = data.directChildren(item.path).filter((k) => k.kind === data.pkgKind || !k.fm.archived || data.hasActiveDescendant(k.path));
+        const isPkg = item.kind === data.pkgKind;
+        const hasKids = kids.length > 0;
+        const descCount = data.descendantCount(item.path);
+        const on = currentScope === item.path;
+        const folded = domainFold.has(item.path);
+        const row = parentEl.createDiv({ cls: "pnx-rw-row" });
+        let groupEl = null;
+        if (hasKids) {
+          const fold = mkBtn(row, "chevron-down", "\u5C55\u5F00\u6216\u6536\u8D77" + item.title, () => {
+            const opening = onToggleFold(item.path);
+            if (groupEl) groupEl.toggle(opening);
+            fold.setAttribute("aria-expanded", String(opening));
+            if (iconEl) setIcon(iconEl, isPkg ? opening ? "folder-open" : "folder" : "file-text");
+            if (opening && groupEl) animateContent(groupEl, { distance: 4, duration: 180 });
+          });
+          fold.addClass("pnx-rw-fold");
+          fold.setAttribute("aria-expanded", String(!folded));
+        } else {
+          row.createSpan({ cls: "pnx-rw-spacer", attr: { "aria-hidden": "true" } });
+        }
+        const btn = row.createEl("button", {
+          cls: "pnx-rw-node" + (on ? " is-on" : ""),
+          attr: { type: "button", title: item.title, "aria-current": on ? "page" : "false" }
+        });
+        const iconEl = btn.createSpan({ cls: "pnx-rw-icon", attr: { "aria-hidden": "true" } });
+        setIcon(iconEl, isPkg ? hasKids && !folded ? "folder-open" : "folder" : "file-text");
+        btn.createSpan({ cls: "pnx-rw-label", text: item.title });
+        if (descCount > 0 || isPkg) {
+          btn.createSpan({ cls: "pnx-direction-count", text: String(descCount) });
+        }
+        btn.addEventListener("click", () => onSelect(item.path));
+        const add = mkBtn(row, "plus", "\u5728" + item.title + "\u4E0B\u65B0\u5EFA", () => onCreate(item.path));
+        add.addClass("pnx-rw-add");
+        if (hasKids) {
+          groupEl = parentEl.createDiv({ cls: "pnx-rw-children" });
+          groupEl.toggle(!folded);
+          for (const child of kids) renderNode(child, groupEl, new Set(visited));
+        }
+      };
+      for (const rootItem of data.activeRoots) renderNode(rootItem, container);
+      if (data.archivedDocs.length > 0) {
+        const wrap = container.createDiv({ cls: "pnx-rw-archive" });
+        const row = wrap.createDiv({ cls: "pnx-rw-row" });
+        const open = archiveExpanded.has(data.mode);
+        let archGroup = null;
+        const fold = mkBtn(row, "chevron-down", "\u5C55\u5F00\u6216\u6536\u8D77\u5DF2\u5F52\u6863", () => {
+          const opening = onToggleArchive();
+          if (archGroup) archGroup.toggle(opening);
+          fold.setAttribute("aria-expanded", String(opening));
+          if (opening && archGroup) animateContent(archGroup, { distance: 4, duration: 180 });
+        });
+        fold.addClass("pnx-rw-fold");
+        fold.setAttribute("aria-expanded", String(open));
+        const archBtn = row.createEl("button", {
+          cls: "pnx-rw-node",
+          attr: { type: "button", title: "\u5DF2\u5F52\u6863" }
+        });
+        setIcon(archBtn.createSpan({ cls: "pnx-rw-icon", attr: { "aria-hidden": "true" } }), "archive");
+        archBtn.createSpan({ cls: "pnx-rw-label", text: "\u5DF2\u5F52\u6863" });
+        archBtn.createSpan({ cls: "pnx-direction-count", text: String(data.archivedDocs.length) });
+        archBtn.addEventListener("click", () => fold.click());
+        archGroup = wrap.createDiv({ cls: "pnx-rw-children" });
+        archGroup.toggle(open);
+        for (const doc of data.archivedDocs) {
+          const subRow = archGroup.createDiv({ cls: "pnx-rw-row" });
+          subRow.createSpan({ cls: "pnx-rw-spacer", attr: { "aria-hidden": "true" } });
+          const on = currentScope === doc.path;
+          const btn = subRow.createEl("button", {
+            cls: "pnx-rw-node" + (on ? " is-on" : ""),
+            attr: { type: "button", title: doc.title, "aria-current": on ? "page" : "false" }
+          });
+          setIcon(btn.createSpan({ cls: "pnx-rw-icon", attr: { "aria-hidden": "true" } }), "file-text");
+          btn.createSpan({ cls: "pnx-rw-label", text: doc.title });
+          btn.addEventListener("click", () => onSelect(doc.path));
+        }
+      }
+    }
+    function renderResearchCard(parent, item, data, { evidence, onOpenDoc, onOpenMenu, setIcon }) {
+      const row = parent.createEl("article", { cls: "pnx-library-row pnx-rw-card" });
+      const titleBtn = row.createEl("button", { cls: "pnx-library-title" });
+      titleBtn.setText(item.title);
+      titleBtn.addEventListener("click", () => onOpenDoc(item.path));
+      const infoEl = row.createDiv({ cls: "pnx-library-info" });
+      if (item.direction) infoEl.createSpan({ cls: "pnx-library-meta-text" }).setText(item.direction);
+      const badge = statusBadgeInfo(item);
+      if (badge.text) infoEl.createSpan({ cls: `pnx-pill-status ${badge.tone}` }).setText(badge.text);
+      const descCount = data.descendantCount(item.path);
+      if (descCount > 0) infoEl.createSpan({ cls: "pnx-pill-tag" }).setText(`${descCount} \u7BC7\u5B50\u6587\u6863`);
+      for (const tag of (item.fm.tags || []).slice(0, 6)) {
+        infoEl.createSpan({ cls: "pnx-pill-tag" }).setText(tag);
+      }
+      if (evidence) {
+        if (evidence.label) row.createDiv({ cls: "pnx-library-info pnx-library-evidence" }).setText("\u547D\u4E2D" + evidence.label);
+        if (evidence.excerpt || item.excerpt) row.createEl("p").setText(evidence.excerpt || item.excerpt);
+      } else if (item.excerpt) {
+        row.createEl("p").setText(item.excerpt);
+      }
+      const actionsLabel = data.isTopic ? "\u4E13\u9898\u64CD\u4F5C" : "\u60F3\u6CD5\u64CD\u4F5C";
+      const more = row.createEl("button", { cls: "pnx-library-row-more", attr: { "aria-label": actionsLabel, title: actionsLabel } });
+      setIcon(more, "ellipsis");
+      more.addEventListener("click", (event) => onOpenMenu(event, item, more));
+      row.addEventListener("contextmenu", (event) => {
+        event.preventDefault();
+        onOpenMenu(event, item);
+      });
+    }
+    function renderResearchOverview(container, data, {
+      query,
+      tag,
+      archiveOpen,
+      onToggleArchive,
+      onOpenDoc,
+      onOpenMenu,
+      setIcon
+    }) {
+      const q = String(query || "").trim();
+      const filtering = Boolean(q || tag);
+      if (filtering) {
+        const tagFiltered = tag ? data.allDocs.filter((doc) => (doc.fm.tags || []).some((t) => t.toLowerCase() === tag.toLowerCase())) : data.allDocs;
+        const ranked = q ? searchEntries(tagFiltered, q) : tagFiltered.map((entry) => ({ entry, score: 0, matches: [] }));
+        const sorted = [...ranked].sort((a, b) => (q ? b.score - a.score || (a.entry.kind === data.leafKind ? 0 : 1) - (b.entry.kind === data.leafKind ? 0 : 1) : 0) || a.entry.title.localeCompare(b.entry.title));
+        if (!sorted.length) {
+          const empty = container.createDiv({ cls: "pnx-library-empty" });
+          empty.createEl("p").setText(data.allDocs.length ? "\u6CA1\u6709\u627E\u5230\u5339\u914D\u7684\u7B14\u8BB0\u3002" : data.isTopic ? "\u6682\u65E0\u4E13\u9898" : "\u6682\u65E0\u60F3\u6CD5");
+          return [];
+        }
+        for (const hit of sorted) {
+          const evidence = q ? formatSearchEvidence(hit.matches) : null;
+          renderResearchCard(container, hit.entry, data, { evidence, onOpenDoc, onOpenMenu, setIcon });
+        }
+        return sorted.map((hit) => hit.entry);
+      }
+      if (!data.activeRoots.length && !data.archivedDocs.length) {
+        const empty = container.createDiv({ cls: "pnx-library-empty" });
+        empty.createEl("p").setText(data.isTopic ? "\u6682\u65E0\u4E13\u9898" : "\u6682\u65E0\u60F3\u6CD5");
+        return [];
+      }
+      for (const rootItem of data.activeRoots) {
+        renderResearchCard(container, rootItem, data, { evidence: null, onOpenDoc, onOpenMenu, setIcon });
+      }
+      if (data.archivedDocs.length > 0) {
+        const group = container.createEl("details", { cls: "pnx-research-archive" });
+        group.createEl("summary", { text: `\u5DF2\u5F52\u6863 \xB7 ${data.archivedDocs.length}` });
+        group.open = !!archiveOpen;
+        group.addEventListener("toggle", () => onToggleArchive(group.open));
+        for (const doc of data.archivedDocs) {
+          renderResearchCard(group, doc, data, { evidence: null, onOpenDoc, onOpenMenu, setIcon });
+        }
+      }
+      return [...data.activeRoots, ...data.archivedDocs];
+    }
+    async function renderResearchDocument(container, item, data, {
+      app,
+      plugin,
+      Component,
+      MarkdownRenderer,
+      splitFrontmatter: splitFrontmatter2,
+      patchScalarField: patchScalarField2,
+      hasReadableSection: hasReadableSection2,
+      IDEA_STAGES: IDEA_STAGES2,
+      setIcon,
+      onNavigate,
+      onCreateChild,
+      onOpenFile,
+      onOpenAction,
+      onOpenMenu,
+      onRefresh,
+      setRenderer,
+      Notice
+    }) {
+      setRenderer(null);
+      const doc = container.createEl("article", { cls: "pnx-rw-doc", attr: { "aria-label": item.title } });
+      const crumbs = doc.createDiv({ cls: "pnx-rw-crumbs" });
+      const rootBtn = crumbs.createEl("button", { type: "button", text: data.isTopic ? "\u5168\u90E8\u4E13\u9898" : "\u5168\u90E8\u60F3\u6CD5" });
+      rootBtn.addEventListener("click", () => onNavigate(""));
+      for (const ancestor of item.chain) {
+        crumbs.createSpan({ cls: "pnx-rw-crumb-sep", text: "\u203A" });
+        const btn = crumbs.createEl("button", { type: "button", text: ancestor.label });
+        btn.addEventListener("click", () => onNavigate(ancestor.path));
+      }
+      crumbs.createSpan({ cls: "pnx-rw-crumb-sep", text: "\u203A" });
+      crumbs.createSpan({ cls: "pnx-rw-crumb-cur", text: item.title });
+      const header = doc.createEl("header", { cls: "pnx-rw-header" });
+      header.createEl("h2", { cls: "pnx-rw-title", text: item.title });
+      const kids = data.directChildren(item.path);
+      const toolbar = header.createDiv({ cls: "pnx-rw-toolbar" });
+      const meta = toolbar.createDiv({ cls: "pnx-rw-meta" });
+      const isLeafKind = item.kind === "idea" || item.kind === "topic";
+      if (isLeafKind) {
+        const field = item.kind === "idea" ? "stage" : "research_status";
+        const options = item.kind === "idea" ? IDEA_STAGES2.map((s) => s.key) : ["\u5F85\u8C03\u7814", "\u8C03\u7814\u4E2D", "\u5DF2\u5B8C\u6210"];
+        const currentStatus = item.fm[field] || options[0];
+        const values = options.includes(currentStatus) ? options : [...options, currentStatus];
+        const statusLabel = meta.createEl("label", { cls: "pnx-research-bar" });
+        statusLabel.createSpan({ text: item.kind === "idea" ? "\u9636\u6BB5" : "\u72B6\u6001" });
+        const select = statusLabel.createEl("select", { attr: { "aria-label": item.kind === "idea" ? "\u9636\u6BB5" : "\u72B6\u6001" } });
+        for (const val of values) select.createEl("option", { text: val, attr: { value: val } });
+        select.value = currentStatus;
+        select.addEventListener("change", async () => {
+          const file2 = app.vault.getAbstractFileByPath(item.path);
+          if (!file2) return;
+          const nextValue = select.value;
+          try {
+            await app.vault.process(file2, (current) => {
+              const eol = current.includes("\r\n") ? "\r\n" : "\n";
+              const parts2 = splitFrontmatter2(current);
+              const tail = parts2 ? parts2.tail : current;
+              const head = current.slice(0, current.length - tail.length);
+              let nextHead = patchScalarField2(head || "---\n\n---\n", field, nextValue).replace(/\r?\n/g, eol);
+              if (nextHead && tail && !nextHead.endsWith("\n")) nextHead += eol;
+              return nextHead + tail;
+            });
+            await onRefresh();
+          } catch (err) {
+            if (Notice) new Notice(err.message);
+          }
+        });
+      } else {
+        const badge = statusBadgeInfo(item);
+        meta.createSpan({ cls: `pnx-pill-status ${badge.tone}`, text: badge.text });
+      }
+      if (item.fm.archived) meta.createSpan({ cls: "pnx-pill-status is-muted", text: "\u5DF2\u5F52\u6863" });
+      let subpagesEl = null;
+      if (kids.length > 0) {
+        const jump = meta.createEl("button", { cls: "pnx-rw-sub-jump", attr: { type: "button" } });
+        jump.setText(`\u2193 ${kids.length} \u7BC7\u5B50\u6587\u6863`);
+        jump.addEventListener("click", () => {
+          var _a;
+          return (_a = subpagesEl == null ? void 0 : subpagesEl.scrollIntoView) == null ? void 0 : _a.call(subpagesEl, { behavior: "smooth", block: "start" });
+        });
+      }
+      const actions = toolbar.createDiv({ cls: "pnx-rw-actions" });
+      const makeAction = (label, icon, cls, onClick) => {
+        const b = actions.createEl("button", { cls: cls || "pnx-paper-action", attr: { type: "button", "aria-label": label } });
+        if (icon) setIcon(b.createSpan({ cls: "pnx-paper-action-icon", attr: { "aria-hidden": "true" } }), icon);
+        b.createSpan({ text: label });
+        b.addEventListener("click", onClick);
+        return b;
+      };
+      makeAction("\u6253\u5F00\u539F\u6587", "book-open", "pnx-paper-action mod-cta", () => onOpenFile(item.path));
+      makeAction("\u65B0\u5EFA\u5B50\u6587\u6863", "plus", "pnx-paper-action", () => onCreateChild(item.path));
+      if (isLeafKind) makeAction("\u6279\u6CE8", "message-square", "pnx-paper-action", () => onOpenAction(item, "card"));
+      const moreLabel = data.isTopic ? "\u4E13\u9898\u64CD\u4F5C" : "\u60F3\u6CD5\u64CD\u4F5C";
+      const moreBtn = actions.createEl("button", { cls: "pnx-paper-action", attr: { type: "button", "aria-label": moreLabel, title: moreLabel } });
+      setIcon(moreBtn, "ellipsis");
+      moreBtn.addEventListener("click", (event) => onOpenMenu(event, item, moreBtn));
+      const bodyEl = doc.createDiv({ cls: "pnx-rw-body markdown-rendered" });
+      const file = app.vault.getAbstractFileByPath(item.path);
+      const rawContent = file ? await app.vault.read(file).catch(() => item.content) : item.content;
+      const parts = splitFrontmatter2(rawContent);
+      let body = (parts ? parts.tail : rawContent).replace(/^\s+/, "");
+      const lines = body.split(/\r?\n/);
+      if (lines.length && /^#\s+/.test(lines[0])) {
+        const h1 = lines[0].replace(/^#\s+/, "").trim();
+        if (h1 === item.title || h1 === item.basename || h1.replace(/^【[^】]+】\s*/, "") === item.title) {
+          lines.shift();
+          body = lines.join("\n").replace(/^\s+/, "");
+        }
+      }
+      if (hasReadableSection2(body)) {
+        const comp = plugin.addChild(new Component());
+        setRenderer(comp);
+        await MarkdownRenderer.render(app, body, bodyEl, item.path, comp);
+      } else {
+        bodyEl.createEl("p", { cls: "pnx-rw-empty", text: "\u6682\u65E0\u6B63\u6587\uFF0C\u70B9\u51FB\u300C\u6253\u5F00\u539F\u6587\u300D\u5F00\u59CB\u7F16\u5199\u3002" });
+      }
+      bodyEl.addEventListener("click", (event) => {
+        var _a, _b, _c, _d;
+        const link = (_b = (_a = event.target) == null ? void 0 : _a.closest) == null ? void 0 : _b.call(_a, "a.internal-link");
+        if (!link) return;
+        const href = link.getAttribute("data-href") || link.getAttribute("href") || "";
+        if (!href) return;
+        const target = (_d = (_c = app.metadataCache) == null ? void 0 : _c.getFirstLinkpathDest) == null ? void 0 : _d.call(_c, href.split("#")[0], item.path);
+        if (!target) return;
+        event.preventDefault();
+        if (data.byPath.has(target.path)) onNavigate(target.path);
+        else onOpenFile(target.path);
+      });
+      subpagesEl = doc.createEl("section", { cls: "pnx-rw-subpages" });
+      const subHead = subpagesEl.createDiv({ cls: "pnx-rw-subpages-head" });
+      subHead.createSpan({ text: kids.length > 0 ? `\u5B50\u6587\u6863 \xB7 ${kids.length}` : "\u5B50\u6587\u6863" });
+      const subAdd = subHead.createEl("button", { cls: "pnx-rw-sub-add", attr: { type: "button" } });
+      setIcon(subAdd.createSpan({ attr: { "aria-hidden": "true" } }), "plus");
+      subAdd.createSpan({ text: "\u65B0\u5EFA\u5B50\u6587\u6863" });
+      subAdd.addEventListener("click", () => onCreateChild(item.path));
+      if (kids.length > 0) {
+        const subList = subpagesEl.createDiv({ cls: "pnx-rw-sublist" });
+        for (const kid of kids) {
+          const subBtn = subList.createEl("button", { cls: "pnx-rw-subrow", attr: { type: "button" } });
+          const kidIsPkg = kid.kind === data.pkgKind;
+          setIcon(subBtn.createSpan({ cls: "pnx-rw-icon", attr: { "aria-hidden": "true" } }), kidIsPkg ? "folder" : "file-text");
+          subBtn.createSpan({ cls: "pnx-rw-subrow-title", text: kid.title });
+          const kidBadge = statusBadgeInfo(kid);
+          if (kidBadge.text) subBtn.createSpan({ cls: `pnx-pill-status ${kidBadge.tone}`, text: kidBadge.text });
+          const kidDesc = data.descendantCount(kid.path);
+          if (kidDesc > 0) subBtn.createSpan({ cls: "pnx-rw-subrow-count", text: `${kidDesc} \u7BC7` });
+          setIcon(subBtn.createSpan({ cls: "pnx-rw-subrow-chevron", attr: { "aria-hidden": "true" } }), "chevron-right");
+          subBtn.addEventListener("click", () => onNavigate(kid.path));
+        }
+      } else {
+        subpagesEl.createEl("p", { cls: "pnx-rw-subempty", text: "\u6682\u65E0\u5B50\u6587\u6863\u6216\u5B9E\u9A8C\u8BB0\u5F55" });
+      }
+    }
+    module2.exports = {
+      buildResearchData,
+      renderResearchTree,
+      renderResearchOverview,
+      renderResearchDocument
+    };
+  }
+});
+
 // src/views/library-view.js
 var require_library_view = __commonJS({
   "src/views/library-view.js"(exports2, module2) {
@@ -2758,7 +3478,8 @@ var require_library_view = __commonJS({
     var { directionCatalog: directionCatalog2, directionPicker: directionPicker2 } = require_directions();
     var { entityLabel: entityLabel2 } = require_entity_labels();
     var { prepareSearchEntry, searchEntries, formatSearchEvidence } = require_paper_search();
-    function createLibraryView2({ ItemView, Notice, Modal, debounce, setIcon, LIBRARY_VIEW_TYPE: LIBRARY_VIEW_TYPE2, PINAKES_ICON_ID: PINAKES_ICON_ID2, READING_UNREAD: READING_UNREAD2, DEFAULT_SCHEMA: DEFAULT_SCHEMA2, LibraryActions, libraryService, parseFrontmatter: parseFrontmatter2, kindOfPath: kindOfPath2, mkBtn, styleModal, viewDirectionCatalog, animateContent }) {
+    var { buildResearchData, renderResearchTree, renderResearchOverview, renderResearchDocument } = require_research_workspace();
+    function createLibraryView2({ ItemView, Notice, Modal, debounce, setIcon, LIBRARY_VIEW_TYPE: LIBRARY_VIEW_TYPE2, PINAKES_ICON_ID: PINAKES_ICON_ID2, READING_UNREAD: READING_UNREAD2, DEFAULT_SCHEMA: DEFAULT_SCHEMA2, LibraryActions, libraryService, parseFrontmatter: parseFrontmatter2, kindOfPath: kindOfPath2, mkBtn, styleModal, viewDirectionCatalog, animateContent, Component, MarkdownRenderer, splitFrontmatter: splitFrontmatter2, patchScalarField: patchScalarField2, hasReadableSection: hasReadableSection2, IDEA_STAGES: IDEA_STAGES2 }) {
       return class LibraryView extends ItemView {
         constructor(leaf, plugin) {
           super(leaf);
@@ -2768,6 +3489,7 @@ var require_library_view = __commonJS({
           this.version = 0;
           this.closed = false;
           this.selectedPapers = /* @__PURE__ */ new Set();
+          this.docRenderer = null;
         }
         getViewType() {
           return LIBRARY_VIEW_TYPE2;
@@ -2802,7 +3524,7 @@ var require_library_view = __commonJS({
             if (["papers", "queue"].includes(this.mode)) {
               const actions = new LibraryActions(this.app, this.plugin);
               await actions.openAddPaper({ directionPath: ((_a = this.catalog) == null ? void 0 : _a.byPath.has(this.filters.scope)) ? this.filters.scope : void 0, domainPath: ((_b = this.catalog) == null ? void 0 : _b.byDomain.has(this.filters.scope)) ? this.filters.scope : void 0 });
-            } else this.plugin.openResearchNoteForm(this.mode);
+            } else this.plugin.openResearchNoteForm(this.mode, this.filters.scope || "");
           }));
           this.tabs = root.createDiv({ cls: "pnx-library-tabs" });
           for (const [mode, label] of [["papers", "\u8BBA\u6587\u5E93"], ["topic", "\u4E13\u9898\u7814\u7A76"], ["idea", "\u7814\u7A76\u60F3\u6CD5"]]) {
@@ -2822,7 +3544,8 @@ var require_library_view = __commonJS({
           });
           this.tree = this.navigation.createEl("nav", { attr: { "aria-label": "\u6D4F\u89C8\u8BBA\u6587\u5E93" } });
           this.domainFold = /* @__PURE__ */ new Set();
-          const pane = layout.createDiv({ cls: "pnx-library-pane" });
+          this.archiveTreeExpanded = /* @__PURE__ */ new Set();
+          const pane = this.pane = layout.createDiv({ cls: "pnx-library-pane" });
           this.scopeHeader = pane.createDiv({ cls: "pnx-library-scope" });
           this.scopeHeading = this.scopeHeader.createEl("h3");
           this.scopeEdit = this.scopeHeader.createEl("button", { cls: "pnx-library-scope-edit", attr: { type: "button" } });
@@ -2873,14 +3596,41 @@ var require_library_view = __commonJS({
             new Notice(error.message);
           }
         }
+        setDocRenderer(comp) {
+          if (this.docRenderer) this.plugin.removeChild(this.docRenderer);
+          this.docRenderer = comp || null;
+        }
+        isResearchMode() {
+          return this.mode === "topic" || this.mode === "idea";
+        }
+        openResearchMenu(event, entry, anchor) {
+          this.plugin.showMenu(event, [
+            ["\u7F16\u8F91", "pencil", () => this.plugin.openResearchAction(entry, "edit")],
+            ["\u6253\u5F00\u539F\u6587", "file-text", () => this.openFile(entry.path)],
+            [entry.kind === "topic" ? "\u65B0\u5EFA\u5B50\u4E13\u9898" : "\u65B0\u5EFA\u5B50\u60F3\u6CD5", "plus", () => this.plugin.openResearchNoteForm(this.mode, entry.path)],
+            [
+              entry.fm.archived ? "\u53D6\u6D88\u5F52\u6863" : "\u5F52\u6863",
+              entry.fm.archived ? "archive-restore" : "archive",
+              () => this.run(() => this.plugin.openResearchAction(entry, "archive"))
+            ],
+            ["\u5220\u9664", "trash-2", () => this.plugin.openResearchAction(entry, "delete")]
+          ], anchor);
+        }
         async showMode(mode, initialFilters = {}) {
+          this.archiveOpen = false;
+          this.setDocRenderer(null);
           this.mode = mode;
           this.selectedPapers.clear();
           this.filters = { reading: mode === "queue" ? "active" : "", q: "", year: "", direction: "", importance: "", tag: "", sort: "year", ...initialFilters };
           const papers = mode === "papers" || mode === "queue";
+          const isResearch = !papers;
           this.heading.setText(papers ? "\u8BBA\u6587\u5E93" : this.getDisplayText());
-          this.navigation.toggle(papers);
+          this.navigation.toggle(true);
+          this.navigation.toggleClass("is-research", isResearch);
+          if (this.pane) this.pane.toggleClass("is-research", isResearch);
           this.scopeHeader.toggle(papers);
+          this.navigationToggle.setText(papers ? "\u6D4F\u89C8\u7814\u7A76\u65B9\u5411" : mode === "topic" ? "\u6D4F\u89C8\u4E13\u9898\u76EE\u5F55" : "\u6D4F\u89C8\u60F3\u6CD5\u76EE\u5F55");
+          this.tree.setAttribute("aria-label", papers ? "\u6D4F\u89C8\u8BBA\u6587\u5E93" : mode === "topic" ? "\u6D4F\u89C8\u4E13\u9898\u76EE\u5F55" : "\u6D4F\u89C8\u60F3\u6CD5\u76EE\u5F55");
           this.add.setText(mode === "topic" ? "\u65B0\u5EFA\u4E13\u9898" : mode === "idea" ? "\u8BB0\u5F55\u60F3\u6CD5" : "\u6DFB\u52A0\u8BBA\u6587");
           for (const tab of this.tabs.querySelectorAll("button")) {
             const current = tab.getAttribute("data-mode") === (mode === "queue" ? "papers" : mode);
@@ -2941,20 +3691,25 @@ var require_library_view = __commonJS({
             this.state = state;
             this.catalog = catalog;
             this.plugin.directionCatalog = this.catalog;
-            this.entries = state.records.map((r) => {
-              var _a;
-              const fm = parseFrontmatter2(r.content);
-              const node = state.index.nodes.get(r.path);
-              const kind = fm.kind || kindOfPath2(state.schema, r.path);
-              const title = kind === "paper" ? fm.title || r.basename : entityLabel2({ kind, title: fm.title, basename: r.basename });
-              const parent = state.index.nodes.get(node == null ? void 0 : node.parent);
-              const packageName = (parent == null ? void 0 : parent.kind) === "idea_package" ? entityLabel2(parent) : "";
-              const direction = kind === "paper" ? ((_a = this.catalog.byPaper.get(r.path)) == null ? void 0 : _a.fullLabel) || entityLabel2(parent) : packageName === title ? "" : packageName;
-              return prepareSearchEntry({ ...r, fm, node, kind, title, direction });
-            }).filter((r) => r.kind === (this.mode === "topic" ? "topic" : this.mode === "idea" ? "idea" : "paper"));
             const papers = this.mode === "papers" || this.mode === "queue";
+            if (!papers) {
+              this.research = buildResearchData(this.mode, state, { parseFrontmatter: parseFrontmatter2, kindOfPath: kindOfPath2 });
+              this.entries = this.research.entries;
+            } else {
+              this.research = null;
+              this.entries = state.records.map((r) => {
+                var _a;
+                const fm = parseFrontmatter2(r.content);
+                const node = state.index.nodes.get(r.path);
+                const kind = fm.kind || kindOfPath2(state.schema, r.path);
+                const title = fm.title || r.basename;
+                const parent = state.index.nodes.get(node == null ? void 0 : node.parent);
+                const direction = ((_a = this.catalog.byPaper.get(r.path)) == null ? void 0 : _a.fullLabel) || entityLabel2(parent);
+                return prepareSearchEntry({ ...r, fm, node, kind, title, direction });
+              }).filter((r) => r.kind === "paper");
+            }
             const years = [...new Set(this.entries.map((r) => r.fm.year).filter(Boolean))].sort().reverse();
-            const tags = [...new Set(this.entries.flatMap((r) => r.fm.tags || []))].sort();
+            const tags = [...new Set((this.research ? this.research.allDocs : this.entries).flatMap((r) => r.fm.tags || []))].sort();
             this.filterControl.toggle(papers || tags.length > 0);
             this.selects.sort.toggle(papers || years.length > 0);
             const paths = new Set(this.entries.map((r) => r.path));
@@ -2973,7 +3728,7 @@ var require_library_view = __commonJS({
               select.value = this.filters[key];
             }
             this.renderNavigation();
-            this.renderResults();
+            await this.renderResults();
             const scope = `${this.mode}:${this.filters.scope || ""}`;
             if (this.presentedScope !== scope) {
               this.presentedScope = scope;
@@ -2984,23 +3739,45 @@ var require_library_view = __commonJS({
         applyFilters() {
           this.pageSize = 60;
           this.list.scrollTop = 0;
-          this.renderResults();
+          return this.renderResults();
         }
         renderNavigation() {
           this.tree.empty();
-          if (this.mode !== "papers" && this.mode !== "queue") return;
-          const { domains, other, unfiled } = this.catalog;
           const current = this.filters.scope || "";
           const select = (parent, title2, count, scope, mode = "papers", icon) => {
             const on = current === scope && this.mode === mode;
-            const button = parent.createEl("button", { cls: "pnx-library-scope-button", attr: { "aria-current": on ? "page" : "false" } });
+            const button = parent.createEl("button", { cls: "pnx-library-scope-button", attr: { "aria-current": on ? "page" : "false", title: title2 } });
             button.toggleClass("is-on", on);
             if (icon) setIcon(button.createSpan({ cls: "pnx-library-scope-icon", attr: { "aria-hidden": "true" } }), icon);
             button.createSpan({ cls: "pnx-library-scope-label", text: title2 });
-            button.createSpan({ cls: "pnx-direction-count", text: String(count) });
+            if (count !== "" && count != null) button.createSpan({ cls: "pnx-direction-count", text: String(count) });
             button.addEventListener("click", () => this.run(() => this.showMode(mode, { scope })));
             return button;
           };
+          if (this.isResearchMode() && this.research) {
+            renderResearchTree(this.tree, this.research, {
+              currentScope: current,
+              domainFold: this.domainFold,
+              archiveExpanded: this.archiveTreeExpanded,
+              onSelect: (path) => this.run(() => this.showMode(this.mode, { scope: path })),
+              onToggleFold: (path) => {
+                const opening = this.domainFold.delete(path);
+                if (!opening) this.domainFold.add(path);
+                return opening;
+              },
+              onToggleArchive: () => {
+                const opening = !this.archiveTreeExpanded.delete(this.mode);
+                if (opening) this.archiveTreeExpanded.add(this.mode);
+                return opening;
+              },
+              onCreate: (parentPath) => this.plugin.openResearchNoteForm(this.mode, parentPath),
+              mkBtn,
+              setIcon,
+              animateContent
+            });
+            return;
+          }
+          const { domains, other, unfiled } = this.catalog;
           select(this.tree, "\u5168\u90E8\u8BBA\u6587", this.entries.length, "", "papers", "library");
           select(this.tree, "\u9605\u8BFB\u961F\u5217", this.entries.filter((entry) => [void 0, "", READING_UNREAD2, "\u5728\u8BFB"].includes(entry.fm.reading)).length, "", "queue", "list-todo");
           if (unfiled) select(this.tree, "\u5F85\u5F52\u6863", unfiled.count, unfiled.path, "papers", "inbox");
@@ -3090,8 +3867,62 @@ var require_library_view = __commonJS({
           this.keepVisible.toggle(hidden > 0);
           this.archive.disabled = !this.selectedPapers.size;
         }
-        renderResults() {
+        async renderResults() {
           if (!this.entries) return;
+          if (this.isResearchMode() && this.research) {
+            this.batchBar.toggle(false);
+            const selected = this.filters.scope ? this.research.byPath.get(this.filters.scope) : null;
+            const filtering = Boolean(this.filters.q.trim() || this.filters.tag);
+            this.controls.toggle(!selected);
+            this.chips.toggle(!selected);
+            this.result.toggle(!selected);
+            this.list.empty();
+            this.list.toggleClass("is-doc", Boolean(selected));
+            if (selected) {
+              this.visibleEntries = [selected];
+              await renderResearchDocument(this.list, selected, this.research, {
+                app: this.app,
+                plugin: this.plugin,
+                Component,
+                MarkdownRenderer,
+                splitFrontmatter: splitFrontmatter2,
+                patchScalarField: patchScalarField2,
+                hasReadableSection: hasReadableSection2,
+                IDEA_STAGES: IDEA_STAGES2,
+                setIcon,
+                Notice,
+                onNavigate: (path) => this.run(() => this.showMode(this.mode, { scope: path })),
+                onCreateChild: (parentPath) => this.plugin.openResearchNoteForm(this.mode, parentPath),
+                onOpenFile: (path) => this.openFile(path),
+                onOpenAction: (entry, action) => this.plugin.openResearchAction(entry, action),
+                onOpenMenu: (event, entry, anchor) => this.openResearchMenu(event, entry, anchor),
+                onRefresh: () => this.refresh(),
+                setRenderer: (comp) => this.setDocRenderer(comp)
+              });
+            } else {
+              this.setDocRenderer(null);
+              this.renderChips();
+              this.visibleEntries = renderResearchOverview(this.list, this.research, {
+                query: this.filters.q,
+                tag: this.filters.tag,
+                archiveOpen: this.archiveOpen,
+                onToggleArchive: (open) => {
+                  this.archiveOpen = open;
+                },
+                onOpenDoc: (path) => this.run(() => this.showMode(this.mode, { scope: path })),
+                onOpenMenu: (event, entry, anchor) => this.openResearchMenu(event, entry, anchor),
+                setIcon
+              });
+              const countLabel2 = this.mode === "topic" ? "\u4E2A\u4E13\u9898" : "\u6761\u60F3\u6CD5";
+              this.result.setText(filtering ? `${this.visibleEntries.length} ${countLabel2}` : `${this.research.activeRoots.length} \u4E2A${this.mode === "topic" ? "\u4E13\u9898" : "\u9879\u76EE"} \xB7 \u5171 ${this.entries.length} ${countLabel2}`);
+            }
+            return;
+          }
+          this.list.toggleClass("is-doc", false);
+          this.controls.toggle(true);
+          this.chips.toggle(true);
+          this.result.toggle(true);
+          this.setDocRenderer(null);
           this.renderChips();
           const f = this.filters;
           const q = f.q.trim().toLowerCase();
@@ -3121,8 +3952,11 @@ var require_library_view = __commonJS({
             empty.createEl("p").setText(this.entries.length ? "\u6CA1\u6709\u627E\u5230\u5339\u914D\u7684\u7B14\u8BB0\u3002" : this.mode === "topic" ? "\u6682\u65E0\u4E13\u9898" : this.mode === "idea" ? "\u6682\u65E0\u60F3\u6CD5" : "\u6682\u65E0\u8BBA\u6587");
             return;
           }
-          for (const entry of entries.slice(0, this.pageSize)) {
-            const row = this.list.createEl("article", { cls: "pnx-library-row" });
+          const research = this.mode === "idea" || this.mode === "topic";
+          const archived = research ? entries.filter((e) => e.fm.archived) : [];
+          const active = archived.length ? entries.filter((e) => !e.fm.archived) : entries;
+          const renderRow = (parent, entry) => {
+            const row = parent.createEl("article", { cls: "pnx-library-row" });
             if (entry.kind === "paper") {
               row.setAttribute("draggable", "true");
               row.addEventListener("dragstart", (event) => {
@@ -3135,10 +3969,6 @@ var require_library_view = __commonJS({
               row.addEventListener("dragend", () => {
                 this.draggedPaper = null;
               });
-              row.addEventListener("contextmenu", (event) => {
-                event.preventDefault();
-                this.plugin.openPaperMenu(event, entry.path);
-              });
               const choose = row.createEl("input", { type: "checkbox", attr: { "aria-label": `\u9009\u62E9 ${entry.title}` } });
               choose.checked = this.selectedPapers.has(entry.path);
               choose.addEventListener("change", () => {
@@ -3149,13 +3979,13 @@ var require_library_view = __commonJS({
             }
             const title = row.createEl("button", { cls: "pnx-library-title" });
             title.setText(entry.title);
-            title.addEventListener("click", () => entry.kind === "paper" ? this.openCard(entry.path) : this.openFile(entry.path));
+            title.addEventListener("click", () => entry.kind === "paper" ? this.openCard(entry.path) : this.plugin.openResearchAction(entry, "card"));
             const infoEl = row.createDiv({ cls: "pnx-library-info" });
             const metaParts = [entry.fm.year, entry.direction].filter(Boolean);
             if (metaParts.length) infoEl.createSpan({ cls: "pnx-library-meta-text" }).setText(metaParts.join(" \xB7 "));
-            const badgeText = entry.kind === "idea" ? entry.fm.stage || "\u5F85\u505A" : entry.kind === "paper" ? entry.fm.reading || READING_UNREAD2 : "";
+            const badgeText = entry.kind === "idea" ? entry.fm.stage || "\u5F85\u505A" : entry.kind === "paper" ? entry.fm.reading || READING_UNREAD2 : entry.fm.research_status || "\u5F85\u8C03\u7814";
             if (badgeText) {
-              const tone = badgeText === "\u7CBE\u8BFB" || badgeText === "\u5DF2\u53D1\u8868" ? "is-strong" : badgeText === "\u5DF2\u8BFB" || badgeText === "\u5DF2\u6210\u7A3F" || badgeText === "\u5DF2\u6295\u7A3F" ? "is-done" : badgeText === "\u5728\u8BFB" || badgeText === "\u5728\u505A" ? "is-active" : "is-muted";
+              const tone = badgeText === "\u7CBE\u8BFB" || badgeText === "\u5DF2\u53D1\u8868" ? "is-strong" : badgeText === "\u5DF2\u5B8C\u6210" || badgeText === "\u5DF2\u8BFB" || badgeText === "\u5DF2\u6210\u7A3F" || badgeText === "\u5DF2\u6295\u7A3F" ? "is-done" : badgeText === "\u8C03\u7814\u4E2D" || badgeText === "\u5728\u8BFB" || badgeText === "\u5728\u505A" ? "is-active" : "is-muted";
               infoEl.createSpan({ cls: `pnx-pill-status ${tone}` }).setText(badgeText);
             }
             if (entry.kind === "paper" && entry.fm.venue) infoEl.createSpan({ cls: "pnx-venue" }).setText(entry.fm.venue);
@@ -3167,19 +3997,46 @@ var require_library_view = __commonJS({
               if (evidence.label) row.createDiv({ cls: "pnx-library-info pnx-library-evidence" }).setText("\u547D\u4E2D" + evidence.label);
               if (evidence.excerpt || entry.fm.summary) row.createEl("p").setText(evidence.excerpt || entry.fm.summary);
             } else if (entry.fm.summary) row.createEl("p").setText(entry.fm.summary);
-            if (entry.kind === "paper") {
-              const more = row.createEl("button", { cls: "pnx-library-row-more", attr: { "aria-label": "\u8BBA\u6587\u64CD\u4F5C", title: "\u8BBA\u6587\u64CD\u4F5C" } });
-              setIcon(more, "ellipsis");
-              more.addEventListener("click", (event) => this.plugin.openPaperMenu(event, entry.path, more));
-            }
-          }
-          if (entries.length > this.pageSize) {
-            this.list.createEl("button", { cls: "pnx-library-next-page", text: `\u518D\u663E\u793A ${Math.min(60, entries.length - this.pageSize)} \u7BC7` }).addEventListener("click", () => {
+            const actionsLabel = entry.kind === "paper" ? "\u8BBA\u6587\u64CD\u4F5C" : entry.kind === "topic" ? "\u4E13\u9898\u64CD\u4F5C" : "\u60F3\u6CD5\u64CD\u4F5C";
+            const more = row.createEl("button", { cls: "pnx-library-row-more", attr: { "aria-label": actionsLabel, title: actionsLabel } });
+            setIcon(more, "ellipsis");
+            const openMenu = (event, anchor) => {
+              if (entry.kind === "paper") return this.plugin.openPaperMenu(event, entry.path, anchor);
+              this.plugin.showMenu(event, [
+                ["\u7F16\u8F91", "pencil", () => this.plugin.openResearchAction(entry, "edit")],
+                ["\u6253\u5F00\u539F\u6587", "file-text", () => this.openFile(entry.path)],
+                [entry.kind === "topic" ? "\u65B0\u5EFA\u5B50\u4E13\u9898" : "\u65B0\u5EFA\u5B50\u60F3\u6CD5", "plus", () => this.plugin.openResearchNoteForm(entry.kind, entry.path)],
+                [
+                  entry.fm.archived ? "\u53D6\u6D88\u5F52\u6863" : "\u5F52\u6863",
+                  entry.fm.archived ? "archive-restore" : "archive",
+                  () => this.run(() => this.plugin.openResearchAction(entry, "archive"))
+                ],
+                ["\u5220\u9664", "trash-2", () => this.plugin.openResearchAction(entry, "delete")]
+              ], anchor);
+            };
+            more.addEventListener("click", (event) => openMenu(event, more));
+            row.addEventListener("contextmenu", (event) => {
+              event.preventDefault();
+              openMenu(event);
+            });
+          };
+          for (const entry of active.slice(0, this.pageSize)) renderRow(this.list, entry);
+          if (active.length > this.pageSize) {
+            this.list.createEl("button", { cls: "pnx-library-next-page", text: `\u518D\u663E\u793A ${Math.min(60, active.length - this.pageSize)} \u7BC7` }).addEventListener("click", () => {
               const top = this.list.scrollTop;
               this.pageSize += 60;
               this.renderResults();
               this.list.scrollTop = top;
             });
+          }
+          if (archived.length) {
+            const group = this.list.createEl("details", { cls: "pnx-research-archive" });
+            group.createEl("summary", { text: `\u5DF2\u5F52\u6863 \xB7 ${archived.length}` });
+            group.open = !!this.archiveOpen;
+            group.addEventListener("toggle", () => {
+              this.archiveOpen = group.open;
+            });
+            for (const entry of archived) renderRow(group, entry);
           }
         }
         openCard(path) {
@@ -3270,6 +4127,7 @@ var require_library_view = __commonJS({
         onClose() {
           this.closed = true;
           ++this.version;
+          this.setDocRenderer(null);
           this.contentEl.empty();
         }
       };
@@ -3832,6 +4690,7 @@ var require_library_service = __commonJS({
       createZipWriter,
       openZipReader,
       isPortableVaultPath,
+      RESEARCH_SCOPE,
       SELF_CONTAINED_AI_GUIDE
     } = require_library_bundle();
     var hash = (value) => createHash("sha256").update(typeof value === "string" ? value : Buffer.from(value)).digest("hex");
@@ -4100,6 +4959,7 @@ ${pending ? "\n- [[\u3010\u7D22\u5F15\u3011_unfiled]]\n" : ""}`
           "\u8BBA\u6587\uFF1A<\u66FF\u6362\u4E3A\u6807\u9898\u3001\u94FE\u63A5\u6216 PDF \u8DEF\u5F84>",
           "",
           "\u5148\u786E\u8BA4\u4EE5\u4E0A\u76EE\u5F55\u53EF\u8BBF\u95EE\uFF0C\u5E76\u9605\u8BFB\u6E90\u7801\u4ED3\u5E93\u7684 AGENTS.md\u3001docs/maintenance.md\u3001docs/wiki-conventions.md\uFF08\u7279\u522B\u662F \xA76.3\u2013\xA76.6 \u548C \xA77\uFF09\uFF0C\u4EE5\u53CA\u76EE\u6807\u76EE\u5F55\u9002\u7528\u7684 agent \u7EA6\u5B9A\u3002",
+          RESEARCH_SCOPE,
           "\u4ECE\u6E90\u7801\u4ED3\u5E93\u8FD0\u884C\u5DE5\u5177\uFF0C\u5E76\u663E\u5F0F\u628A\u76EE\u6807\u77E5\u8BC6\u5E93\u7684\u7EDD\u5BF9\u8DEF\u5F84\u4F20\u7ED9\u6BCF\u4E2A\u547D\u4EE4\u3002\u67E5\u91CD\u3001\u9605\u8BFB\u539F\u6587\u3001\u5B8C\u6210\u7B14\u8BB0\uFF0C\u4FDD\u7559\u5DF2\u6709\u9605\u8BFB\u968F\u8BB0\u3001\u5173\u7CFB\u3001\u8BC4\u5206\u4E0E\u72B6\u6001\u3002",
           "\u7528 python3 tools/research_wiki.py rebuild-index <\u76EE\u6807\u5E93> \u9884\u89C8\u540E\u52A0 --apply\uFF1B\u5BF9\u540C\u4E00\u5E93\u6267\u884C python3 tools/lint.py --wiki-dir <\u76EE\u6807\u5E93>\u3001node src/test.js <\u76EE\u6807\u5E93> --external \u548C python3 tools/research_wiki.py log <\u76EE\u6807\u5E93> <\u8BB0\u5F55>\u3002",
           "\u76EE\u6807\u5E93\u5982\u679C\u4F7F\u7528 git\uFF1A\u5F00\u59CB\u524D\u8FD0\u884C git status \u5E76\u8BB0\u4E0B\u5F53\u524D\u63D0\u4EA4\uFF1B\u5199\u5165\u540E\u628A\u6539\u52A8\u7559\u5728\u5DE5\u4F5C\u533A\uFF0C\u4E0D\u8981\u6267\u884C commit\u3001push\u3001stash\u3001reset\u3001checkout \u6216 clean\uFF0C\u7531\u6211\u7528 git diff \u5BA1\u9605\u540E\u63D0\u4EA4\u3002\u53EA\u6709\u6211\u660E\u786E\u8981\u6C42\u65F6\u624D\u63D0\u4EA4\u3002\u9700\u8981\u64A4\u9500\u65F6\u53EA\u8FD8\u539F\u672C\u6B21\u5199\u5165\u7684\u6587\u4EF6\u3002",
@@ -4462,7 +5322,7 @@ ${pending ? "\n- [[\u3010\u7D22\u5F15\u3011_unfiled]]\n" : ""}`
           await finishOperation(id);
         });
       }
-      async function createResearchNote(kind, title) {
+      async function createResearchNote(kind, title, options = {}) {
         return serial(async () => {
           var _a;
           if (!vault.getMarkdownFiles().length) await ensurePaperStructure();
@@ -4471,7 +5331,30 @@ ${pending ? "\n- [[\u3010\u7D22\u5F15\u3011_unfiled]]\n" : ""}`
           if (!clean || /[\\/:*?"<>|#\[\]\n\r]/.test(clean)) throw new Error("\u8BF7\u586B\u5199\u4E0D\u542B\u8DEF\u5F84\u7B26\u53F7\u7684\u540D\u79F0\u3002");
           const root = ((_a = sc.kinds[kind]) == null ? void 0 : _a.root_dir) || (kind === "topic" ? "deep-research" : "ideas");
           const libraryPath = `${root}/\u3010\u7D22\u5F15\u3011${kind === "topic" ? "\u6DF1\u5EA6\u8C03\u7814\u4E13\u9898\u603B\u89C8" : "Ideas"}.md`;
-          const notePath = kind === "topic" ? `${root}/${clean}/\u3010Deep Research\u3011${clean}.md` : `${root}/\u3010idea\u3011${clean}.md`;
+          const parentPath = String((options == null ? void 0 : options.parentPath) || "").trim();
+          const asPackage = !!(options == null ? void 0 : options.asPackage);
+          let targetDir = root;
+          let parentBasename = "";
+          let needsParentField = false;
+          if (parentPath) {
+            const parentFile = requireNote(parentPath);
+            const parentFm = model.parseFrontmatter(await vault.read(parentFile));
+            const parentKind = parentFm.kind || model.kindOfPath(sc, parentPath);
+            const libKind = kind === "topic" ? "topic_library" : "idea_library";
+            const pkgKind = kind === "topic" ? "topic_package" : "idea_package";
+            if (parentKind !== libKind) {
+              parentBasename = parentPath.split("/").pop().replace(/\.md$/i, "");
+              needsParentField = true;
+              const parentDir = dirname(parentPath);
+              if (parentDir === root || parentDir.startsWith(root + "/")) {
+                if (parentKind === pkgKind || parentKind === "topic" || parentKind === "idea" && parentDir !== root) {
+                  targetDir = parentDir;
+                }
+              }
+            }
+          }
+          const noteKind = asPackage ? kind === "topic" ? "topic_package" : "idea_package" : kind;
+          const notePath = asPackage ? `${targetDir}/${clean}/\u3010\u7D22\u5F15\u3011${clean}.md` : kind === "topic" ? `${targetDir}/${clean}/\u3010Deep Research\u3011${clean}.md` : `${targetDir}/\u3010idea\u3011${clean}.md`;
           if (fileAt(notePath)) throw new Error("\u540C\u540D\u7B14\u8BB0\u5DF2\u5B58\u5728\uFF0C\u8BF7\u6253\u5F00\u5B83\u7EE7\u7EED\u7F16\u8F91\u3002");
           await mkdir(dirname(libraryPath));
           if (!fileAt(libraryPath)) await vault.create(libraryPath, `---
@@ -4480,14 +5363,36 @@ title: "${libraryPath.split("/").pop().slice(0, -3)}"
 ---
 `);
           await mkdir(dirname(notePath));
-          const text = `---
-kind: ${kind}
-title: '${clean.replace(/'/g, "''")}'
-${kind === "idea" ? "stage: \u5F85\u505A\n" : ""}---
+          const escapedTitle = clean.replace(/'/g, "''");
+          const fmTitle = asPackage ? `\u3010\u7D22\u5F15\u3011${escapedTitle}` : kind === "topic" ? `\u3010Deep Research\u3011${escapedTitle}` : `\u3010idea\u3011${escapedTitle}`;
+          const lines = [
+            "---",
+            `kind: ${noteKind}`,
+            `title: '${fmTitle}'`
+          ];
+          if (needsParentField && parentBasename) lines.push(`parent: "[[${parentBasename}]]"`);
+          if (noteKind === "idea") lines.push("stage: \u5F85\u505A");
+          lines.push("---", "");
+          const body = asPackage ? `# ${clean}
 
-` + (kind === "topic" ? "## \u7814\u7A76\u95EE\u9898\n\n## \u8BBA\u6587\u4E0E\u53D1\u73B0\n\n" : "## \u60F3\u6CD5\n\n## \u4E0B\u4E00\u6B65\n\n");
-          await vault.create(notePath, text);
+` : kind === "topic" ? "## \u7814\u7A76\u95EE\u9898\n\n## \u8BBA\u6587\u4E0E\u53D1\u73B0\n\n" : "## \u60F3\u6CD5\n\n## \u4E0B\u4E00\u6B65\n\n";
+          await vault.create(notePath, lines.join("\n") + "\n" + body);
           return notePath;
+        });
+      }
+      function trashResearchNote(path, expected) {
+        return serial(async () => {
+          const file = requireNote(path);
+          const sc = await schema();
+          const kind = model.parseFrontmatter(expected).kind || model.kindOfPath(sc, path);
+          if (!["topic", "idea"].includes(kind)) throw new Error("\u8BF7\u9009\u62E9\u4E13\u9898\u6216\u60F3\u6CD5\u3002");
+          const backup = `${dirname(journalPath)}/backups/${randomUUID()}/${path}`;
+          await mkdir(dirname(backup), true);
+          await vault.adapter.write(backup, expected);
+          if (await vault.adapter.read(backup) !== expected) throw new Error("\u5907\u4EFD\u6821\u9A8C\u5931\u8D25\uFF0C\u5DF2\u505C\u6B62\u5220\u9664\u3002");
+          if (await vault.read(file) !== expected || fileAt(path) !== file)
+            throw new Error("\u7B14\u8BB0\u5DF2\u66F4\u6539\uFF0C\u8BF7\u5173\u95ED\u5E76\u91CD\u65B0\u9009\u62E9\u3002");
+          await vault.trash(file, false);
         });
       }
       async function replacePdf(notePath, file) {
@@ -5199,6 +6104,7 @@ ${kind === "idea" ? "stage: \u5F85\u505A\n" : ""}---
         cancelImport,
         finishImport,
         createResearchNote,
+        trashResearchNote,
         replacePdf,
         movePaper,
         movePapers,
@@ -5323,6 +6229,7 @@ var { openBundleModal } = require_bundle_modal();
 var { openAiGuide } = require_ai_guide_modal();
 var { openLibraryCheck } = require_library_check_modal();
 var { openManagementDialog } = require_management_dialog();
+var { openResearchAction } = require_research_note_modal();
 var { createHomeView } = require_home_view();
 var { createLibraryView } = require_library_view();
 var { createPaperCardModal } = require_paper_card_modal();
@@ -5571,10 +6478,11 @@ var DEFAULT_SCHEMA = {
     partition: { children_section: "## \u8BBA\u6587", default_depth: "full", root_dir: "papers", member_kind: "paper" },
     paper: { default_depth: "full", leaf: true, root_dir: "papers", status_field: "reading" },
     topic_library: { children_section: null, default_depth: "full", root_dir: "deep-research", member_kind: "topic" },
-    topic: { default_depth: "self", leaf: true, root_dir: "deep-research" },
+    topic_package: { children_section: null, default_depth: "full", root_dir: "deep-research", member_kind: "topic" },
+    topic: { default_depth: "full", leaf: true, root_dir: "deep-research" },
     idea_library: { children_section: null, default_depth: "full", root_dir: "ideas", member_kind: "idea" },
     idea_package: { children_section: null, default_depth: "full", root_dir: "ideas", member_kind: "idea" },
-    idea: { default_depth: "self", leaf: true, root_dir: "ideas", status_field: "stage" }
+    idea: { default_depth: "full", leaf: true, root_dir: "ideas", status_field: "stage" }
   },
   detect: [
     { kind: "root", path_regex: "^\u3010\u7D22\u5F15\u3011[^/]+\\.md$" },
@@ -5584,9 +6492,10 @@ var DEFAULT_SCHEMA = {
     { kind: "direction", path_regex: "^papers/[^/]+/\u3010\u7D22\u5F15\u3011[^/]+\\.md$" },
     { kind: "paper", path_regex: "^papers/[^/]+/\u3010\\d{4}\u3011[^/]+/\u3010\\d{4}\u3011[^/]+\\.md$" },
     { kind: "topic_library", path_regex: "^deep-research/\u3010\u7D22\u5F15\u3011[^/]+\\.md$" },
+    { kind: "topic_package", path_regex: "^deep-research/.+/\u3010\u7D22\u5F15\u3011[^/]+\\.md$" },
     { kind: "topic", path_regex: "^deep-research/.+/\u3010Deep Research\u3011[^/]+\\.md$" },
     { kind: "idea_library", path_regex: "^ideas/\u3010\u7D22\u5F15\u3011[^/]+\\.md$" },
-    { kind: "idea_package", path_regex: "^ideas/[^/]+/\u3010\u7D22\u5F15\u3011[^/]+\\.md$" },
+    { kind: "idea_package", path_regex: "^ideas/.+/\u3010\u7D22\u5F15\u3011[^/]+\\.md$" },
     { kind: "idea", path_regex: "^ideas/\u3010idea\u3011[^/]+\\.md$" },
     { kind: "idea", path_regex: "^ideas/.+/\u3010idea\u3011[^/]+\\.md$" }
   ],
@@ -5606,8 +6515,9 @@ function kindOfPath(schema, path) {
 }
 function isContainerNode(node, schema = DEFAULT_SCHEMA) {
   if (!node) return false;
+  if ((node.children || []).length > 0) return true;
   const spec = schema.kinds && schema.kinds[node.kind];
-  return spec ? spec.leaf !== true : (node.children || []).length > 0;
+  return spec ? spec.leaf !== true : false;
 }
 function isPaperContainer(node, schema = DEFAULT_SCHEMA) {
   if (!node) return false;
@@ -6036,7 +6946,7 @@ function parseFrontmatter(text) {
   if (rd) out.reading = unquote(rd);
   const yr = grab("year");
   if (yr) out.year = unquote(yr);
-  for (const key of ["pdf", "slug"]) {
+  for (const key of ["pdf", "slug", "research_status"]) {
     const value = grab(key);
     if (value) out[key] = unquote(value);
   }
@@ -6058,6 +6968,8 @@ function parseFrontmatter(text) {
     const v = grab(key);
     if (v) out[key] = v;
   }
+  const archived = grab("archived");
+  if (/^(true|false)$/i.test(archived || "")) out.archived = archived.toLowerCase() === "true";
   const stg = grab(STAGE_FIELD);
   if (stg) out[STAGE_FIELD] = unquote(stg);
   const sd = grab(SUB_DIRS_FIELD);
@@ -6070,6 +6982,8 @@ function parseFrontmatter(text) {
   if (dp) out.depth = unquote(dp);
   const lc = grab("locator");
   if (lc) out.locator = unquote(lc);
+  const pr = grab("parent");
+  if (pr) out.parent = unquote(pr);
   return out;
 }
 function extractWikilinks(value) {
@@ -6233,7 +7147,7 @@ function pickBrowsePaper(papers, previousPath = null, random = Math.random) {
     count: pool.length
   };
 }
-function browseNoteSnapshot(text) {
+function browseNoteSnapshot(text, research = false) {
   const parts = splitFrontmatter(text);
   const body = parts ? parts.tail : text;
   const offset = text.length - body.length;
@@ -6256,7 +7170,7 @@ function browseNoteSnapshot(text) {
     if (!heading) continue;
     const title = heading[2].replace(/[ \t]+#+[ \t]*$/, "");
     const name = title.replace(/\*\*|__/g, "").replace(/^(?:\d+[.、．)]|[一二三四五六七八九十]+[、.．])[ \t]*/, "").trim().toLowerCase();
-    const key = /^(整体综述|整体概括|论文概览|overview)$/.test(name) ? "overview" : /^(阅读随记|个人理解|notes?|笔记|个人笔记|我的笔记|阅读笔记|我的批注(?:与\s*open debates)?)$/.test(name) ? "notes" : null;
+    const key = research ? heading[1] === "##" && /^(我的批注|批注)$/.test(name) ? "notes" : heading[1] === "##" && /^(概览|整体综述|摘要|overview)$/.test(name) ? "overview" : null : /^(整体综述|整体概括|论文概览|overview)$/.test(name) ? "overview" : /^(阅读随记|个人理解|notes?|笔记|个人笔记|我的笔记|阅读笔记|我的批注(?:与\s*open debates)?)$/.test(name) ? "notes" : null;
     headings.push({
       key,
       name,
@@ -6267,7 +7181,7 @@ function browseNoteSnapshot(text) {
     });
   }
   for (const section of headings) {
-    const next = headings.find((h) => h.start > section.start && (h.key || h.level <= section.level));
+    const next = headings.find((h) => h.start > section.start && (!research && h.key || h.level <= section.level));
     section.end = next ? next.start : text.length;
     section.content = text.slice(section.contentStart, section.end);
   }
@@ -6297,14 +7211,14 @@ function browseNoteSnapshot(text) {
 function hasReadableSection(content) {
   return !!String(content || "").replace(/<!--[\s\S]*?-->/g, "").trim();
 }
-function patchBrowseNote(text, base, draft) {
-  const latest = browseNoteSnapshot(text);
+function patchBrowseNote(text, base, draft, research = false) {
+  const latest = browseNoteSnapshot(text, research);
   const changes = [];
   const appended = [];
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   for (const key of ["overview", "notes"]) {
     if (draft[key] === base[key]) continue;
-    const label = key === "overview" ? "\u6574\u4F53\u7EFC\u8FF0" : "\u9605\u8BFB\u968F\u8BB0";
+    const label = research ? "\u6211\u7684\u6279\u6CE8" : key === "overview" ? "\u6574\u4F53\u7EFC\u8FF0" : "\u9605\u8BFB\u968F\u8BB0";
     const section = latest[key + "Section"];
     if (base[key + "Section"] && base[key + "Section"].ambiguous || section && section.ambiguous)
       throw new Error(`\u627E\u5230\u591A\u4E2A\u201C${label}\u201D\u7AE0\u8282\uFF0C\u8BF7\u6253\u5F00\u5B8C\u6574\u7B14\u8BB0\u786E\u8BA4\u8981\u4FEE\u6539\u54EA\u4E00\u5904\u3002`);
@@ -6313,7 +7227,7 @@ function patchBrowseNote(text, base, draft) {
     const content = draft[key].replace(/\r?\n/g, eol).replace(/(?:\r?\n)*$/, "");
     if (section) changes.push({ start: section.contentStart, end: section.end, value: eol + content + eol + eol });
     else if (content.trim()) {
-      const navigation = text.search(/^##[ \t]+路径[ \t]*\r?$/m);
+      const navigation = research ? -1 : text.search(/^##[ \t]+路径[ \t]*\r?$/m);
       if (navigation >= 0) changes.push({ start: navigation, end: navigation, value: "## " + label + eol + eol + content + eol + eol });
       else appended.push("## " + label + eol + eol + content + eol);
     }
@@ -6366,6 +7280,7 @@ function buildWikiIndex(records, opts = {}) {
       summary: fm.summary || "",
       rels: {},
       subDirLinks: fm[SUB_DIRS_FIELD] ? extractWikilinks(fm[SUB_DIRS_FIELD]) : [],
+      declaredParent: fm.parent ? extractWikilinks(fm.parent)[0] || String(fm.parent).replace(/^["']|["']$/g, "").trim() : "",
       mainDir: fm.direction ? extractWikilinks(fm.direction)[0] || "" : "",
       bodyLinks: bodyNoteLinks(rec.content, rec.basename),
       // 实体类型（schema.detect 推断；显式 frontmatter kind 优先）
@@ -6512,6 +7427,43 @@ function buildWikiIndex(records, opts = {}) {
         const pn = nodes.get(parent);
         pn.children = [...kids, ...pn.children.filter((c) => !kids.includes(c))];
       }
+      (function assign(p) {
+        const n = nodes.get(p);
+        let count = 0;
+        for (const c of n.children) {
+          const cn = nodes.get(c);
+          if (!cn) continue;
+          cn.parent = p;
+          count += 1 + assign(c);
+        }
+        n.descCount = count;
+        return count;
+      })(root.path);
+    }
+    const isAncestor = (maybeAncPath, startPath) => {
+      const seen = /* @__PURE__ */ new Set();
+      for (let cur = nodes.get(startPath); cur && !seen.has(cur.path); cur = cur.parent ? nodes.get(cur.parent) : null) {
+        seen.add(cur.path);
+        if (cur.path === maybeAncPath) return true;
+      }
+      return false;
+    };
+    let reparented = false;
+    for (const path of [...nodes.keys()].sort()) {
+      const node = nodes.get(path);
+      if (!node.declaredParent || node.path === root.path) continue;
+      const target = byBasename.get(node.declaredParent) || nodes.get(node.declaredParent);
+      if (!target || target.path === node.path || target.path === node.parent) continue;
+      if (isAncestor(node.path, target.path)) continue;
+      if (node.parent && nodes.get(node.parent)) {
+        const oldParent = nodes.get(node.parent);
+        oldParent.children = oldParent.children.filter((c) => c !== node.path);
+      }
+      if (!target.children.includes(node.path)) target.children.push(node.path);
+      node.parent = target.path;
+      reparented = true;
+    }
+    if (reparented) {
       (function assign(p) {
         const n = nodes.get(p);
         let count = 0;
@@ -9514,7 +10466,7 @@ ${node.basename}` : displayName;
     viewDirectionCatalog,
     readOverview: (text) => browseNoteSnapshot(text).overview
   });
-  const LibraryView = createLibraryView({ ItemView, Notice, Modal, debounce, setIcon, LIBRARY_VIEW_TYPE, PINAKES_ICON_ID, READING_UNREAD, DEFAULT_SCHEMA, LibraryActions, libraryService, parseFrontmatter, kindOfPath, mkBtn, styleModal, viewDirectionCatalog, animateContent });
+  const LibraryView = createLibraryView({ ItemView, Notice, Modal, debounce, setIcon, LIBRARY_VIEW_TYPE, PINAKES_ICON_ID, READING_UNREAD, DEFAULT_SCHEMA, LibraryActions, libraryService, parseFrontmatter, kindOfPath, mkBtn, styleModal, viewDirectionCatalog, animateContent, Component, MarkdownRenderer, splitFrontmatter, patchScalarField, hasReadableSection, IDEA_STAGES });
   class PickModal extends SuggestModal {
     constructor(app, placeholder, items, onPick) {
       super(app);
@@ -10071,11 +11023,42 @@ ${node.basename}` : displayName;
       }
       return result;
     }
-    openResearchNoteForm(kind) {
+    openResearchAction(entry, action) {
+      return openResearchAction(
+        this,
+        {
+          ...managementDeps,
+          Component,
+          MarkdownRenderer,
+          animateContent,
+          hasReadableSection,
+          splitFrontmatter,
+          patchScalarField,
+          browseNoteSnapshot,
+          patchBrowseNote,
+          stages: IDEA_STAGES
+        },
+        libraryService(this),
+        entry,
+        action
+      );
+    }
+    openResearchNoteForm(kind, parentPath = "") {
       const modal = new Modal(this.app);
       styleModal(modal);
       modal.setTitle(kind === "topic" ? "\u65B0\u5EFA\u4E13\u9898" : "\u8BB0\u5F55\u60F3\u6CD5");
       const input = modal.contentEl.createEl("input", { type: "text", cls: "pnx-prompt-input", attr: { "aria-label": "\u540D\u79F0", placeholder: kind === "topic" ? "\u60F3\u7814\u7A76\u7684\u95EE\u9898" : "\u60F3\u6CD5\u540D\u79F0" } });
+      const parentRow = modal.contentEl.createDiv({ cls: "pnx-form-row" });
+      parentRow.createSpan({ cls: "pnx-form-key" }).setText("\u6240\u5C5E\u4E0A\u7EA7");
+      const parentSelect = parentRow.createEl("select", { attr: { "aria-label": "\u6240\u5C5E\u4E0A\u7EA7" } });
+      parentSelect.createEl("option", { text: "\u9876\u5C42", attr: { value: "" } });
+      if (parentPath) {
+        parentSelect.createEl("option", { text: parentPath.split("/").pop().replace(/\.md$/i, ""), attr: { value: parentPath } });
+        parentSelect.value = parentPath;
+      }
+      const pkgRow = modal.contentEl.createEl("label", { cls: "pnx-form-row" });
+      const pkgCheck = pkgRow.createEl("input", { type: "checkbox" });
+      pkgRow.createSpan({ text: kind === "topic" ? "\u4F5C\u4E3A\u4E13\u9898\u5206\u7EC4\uFF08\u7D22\u5F15\u76EE\u5F55\uFF09\u521B\u5EFA" : "\u4F5C\u4E3A\u65B9\u6848\u5305\uFF08\u7D22\u5F15\u76EE\u5F55\uFF09\u521B\u5EFA" });
       const error = modal.contentEl.createDiv({ cls: "pnx-form-error", attr: { role: "status" } });
       const actions = modal.contentEl.createDiv({ cls: "pnx-form-actions" });
       const cancel = actions.createEl("button");
@@ -10088,12 +11071,38 @@ ${node.basename}` : displayName;
       modal.close = () => {
         if (!saving) close();
       };
+      libraryService(this).snapshot().then((state) => {
+        const allowed = kind === "topic" ? ["topic_package", "topic"] : ["idea_package", "idea"];
+        const libKind = kind === "topic" ? "topic_library" : "idea_library";
+        const libNode = [...state.index.nodes.values()].find((n) => n.kind === libKind);
+        const current = parentSelect.value;
+        parentSelect.empty();
+        parentSelect.createEl("option", { text: "\u9876\u5C42", attr: { value: "" } });
+        const added = /* @__PURE__ */ new Set();
+        const walk = (node, depth) => {
+          if (!node || added.has(node.path) || !allowed.includes(node.kind)) return;
+          added.add(node.path);
+          const prefix = depth > 0 ? "\u3000".repeat(depth) + "\u2514 " : "";
+          parentSelect.createEl("option", { text: prefix + entityLabel(node), attr: { value: node.path } });
+          for (const childPath of node.children || []) walk(state.index.nodes.get(childPath), depth + 1);
+        };
+        if (libNode) {
+          for (const childPath of libNode.children || []) walk(state.index.nodes.get(childPath), 0);
+        } else {
+          for (const node of state.index.nodes.values()) if (allowed.includes(node.kind)) walk(node, 0);
+        }
+        if (current && added.has(current)) parentSelect.value = current;
+      }).catch(() => {
+      });
       const submit = async () => {
         if (saving) return;
         saving = create.disabled = cancel.disabled = true;
         let path;
         try {
-          path = await libraryService(this).createResearchNote(kind, input.value);
+          path = await libraryService(this).createResearchNote(kind, input.value, {
+            parentPath: parentSelect.value,
+            asPackage: pkgCheck.checked
+          });
         } catch (e) {
           error.setText(e.message);
           saving = create.disabled = cancel.disabled = false;
